@@ -139,3 +139,13 @@ Baseline re-verified: 272 checks PASS at 2311e76, TS clean both configs, build P
 Tests: +11 master checks → **283 total PASS** (21+16+36+63+40+62+45). TS src+server 0 errors. Build PASS. Acceptance accounting unchanged: still PARTIALLY COMPLETE, verified 3/15 groups (20%) — PR *live-creation* and live auto-heal remain owner/environment-gated, so F/Auto-Heal stay PARTIAL (stronger, not promoted).
 
 Still BLOCKED: Server A audit/deploy, Server B drill, Ollama/voice/restic installs, real Spotify/HA creds, Android build/device + Windows-PC, MQTT listener, PostgreSQL backend, npm breaking-major upgrades.
+
+## External gateways + live self-edit demo (2026-12-28, on top of b4b60c9)
+
+Baseline: 283 checks PASS at b4b60c9. Owner-supplied repos fetched and evaluated (content quoted from the actual pages, not assumed):
+
+- **LiteLLM + OpenHinge integrated** as first-class optional providers in `providers.ts` (`litellm`/`openhinge`): `/v1/models` status probe, `/v1/chat/completions` test path, eco/standard routing prefers a verified gateway — guarded so only loopback/private-LAN bases (or egress-permitted classes) qualify, secret-class egress policy intact. Env: `LITELLM_BASE_URL/API_KEY/MODEL`, `OPENHINGE_BASE_URL/API_KEY/MODEL` (.env.example documented). Stub-contract verified (9 master checks): unconfigured honesty, probe, both test calls, routing preference, secret-class loopback allowed, remote-gateway non-preference, /v1 normalization. Real gateway installs remain owner-run on Server A.
+- **Moyai evaluated, not adopted**: K8s+Temporal+Postgres coding-agent platform — architecture mismatch with single-host Server A and would duplicate BRAHMA's gateway/workspace/queue. Pattern alignment documented in SELF-EVOLUTION.md.
+- **Live self-edit demo via real API**: full propose→staged-check→approval→token→apply→verify→revert cycle on `docs/SELF-EVOLUTION.md`; file byte-identical afterwards (proposal/approval IDs in SELF-EVOLUTION.md). One real bug caught by server tsc during this work (`model` TDZ shadowing in testProvider) and fixed.
+
+Tests: +9 master gateway checks → **292 total PASS**. TS clean both configs. Acceptance unchanged: PARTIALLY COMPLETE, verified 3/15 (20%). Still BLOCKED: real gateway/AI model installs, Server A/B gates, devices, real OAuth creds.

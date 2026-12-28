@@ -38,6 +38,7 @@ async function main(): Promise<void> {
   const cw = await import('../server/brahma/codingWorkspace.ts');
   const sa = await import('../server/brahma/serverAgent.ts');
   const voice = await import('../server/brahma/voiceServices.ts');
+  const providers = await import('../server/brahma/providers.ts');
 
   // ---------- Host Executor validation + allowlists ----------
   process.env.HOST_EXECUTOR_SERVICES = 'brahma-testsvc';
@@ -225,6 +226,57 @@ async function main(): Promise<void> {
       if (savedFw !== undefined) process.env.FASTER_WHISPER_URL = savedFw;
       if (savedPiper !== undefined) process.env.PIPER_TTS_URL = savedPiper;
     }
+  }
+
+  // ---------- External model gateways: LiteLLM + OpenHinge (stub-contract verified) ----------
+  {
+    const savedLite = process.env.LITELLM_BASE_URL;
+    const savedHinge = process.env.OPENHINGE_BASE_URL;
+    delete process.env.LITELLM_BASE_URL;
+    delete process.env.OPENHINGE_BASE_URL;
+    const pre = await providers.providerStatuses();
+    const preLite = pre.find((p) => p.id === 'litellm');
+    const preHinge = pre.find((p) => p.id === 'openhinge');
+    check('gateway: unconfigured LiteLLM/OpenHinge reported honestly (not reachable)', preLite?.configured === false && preLite?.reachable === false && preHinge?.configured === false);
+    const http = await import('node:http');
+    const stub = http.createServer((req, res) => {
+      if (req.url === '/v1/models') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ data: [{ id: 'stub-gw-model' }] })); return; }
+      if (req.url === '/v1/chat/completions' && req.method === 'POST') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'pong' } }] })); return; }
+      res.writeHead(404); res.end('{}');
+    });
+    await new Promise<void>((r) => stub.listen(0, '127.0.0.1', () => r()));
+    const stubBase = `http://127.0.0.1:${(stub.address() as { port: number }).port}`;
+    try {
+      process.env.LITELLM_BASE_URL = stubBase;
+      process.env.LITELLM_API_KEY = 'stub-key';
+      process.env.OPENHINGE_BASE_URL = stubBase;
+      const st = await providers.providerStatuses();
+      const lite = st.find((p) => p.id === 'litellm');
+      const hinge = st.find((p) => p.id === 'openhinge');
+      check('gateway: LiteLLM status probes /v1/models (reachable + models listed)', lite?.configured === true && lite?.reachable === true && (lite.models || []).includes('stub-gw-model'), JSON.stringify(lite));
+      check('gateway: OpenHinge status probes /v1/models (reachable + models listed)', hinge?.configured === true && hinge?.reachable === true && (hinge.models || []).includes('stub-gw-model'), JSON.stringify(hinge));
+      const tl = await providers.testProvider('litellm', 'stub-gw-model');
+      check('gateway: LiteLLM chat-completions test passes vs stub', tl.ok === true, tl.detail);
+      const th = await providers.testProvider('openhinge', 'stub-gw-model');
+      check('gateway: OpenHinge chat-completions test passes vs stub', th.ok === true, th.detail);
+      const routed = await providers.routeTask('standard', 'public');
+      check('gateway: standard routing prefers verified local gateway over cloud', routed.provider === 'litellm' || routed.provider === 'openhinge', JSON.stringify(routed));
+      const routedSecret = await providers.routeTask('standard', 'secret');
+      check('gateway: loopback gateway allowed for secret class (no egress)', routedSecret.provider === 'litellm' || routedSecret.provider === 'openhinge', JSON.stringify(routedSecret));
+      // Remote gateway must NOT bypass egress policy for secret class:
+      process.env.LITELLM_BASE_URL = 'https://gateway.example.invalid';
+      process.env.OPENHINGE_BASE_URL = 'https://gateway.example.invalid';
+      const remote = await providers.routeTask('standard', 'secret');
+      check('gateway: REMOTE gateway not preferred for secret class (egress policy intact)', remote.provider !== 'litellm' && remote.provider !== 'openhinge', JSON.stringify(remote));
+    } finally {
+      stub.close();
+      if (savedLite === undefined) delete process.env.LITELLM_BASE_URL; else process.env.LITELLM_BASE_URL = savedLite;
+      if (savedHinge === undefined) delete process.env.OPENHINGE_BASE_URL; else process.env.OPENHINGE_BASE_URL = savedHinge;
+      delete process.env.LITELLM_API_KEY;
+    }
+    process.env.LITELLM_BASE_URL = 'http://127.0.0.1:4000/v1/';
+    check('gateway: base normalization strips trailing /v1', providers.gatewayBase('LITELLM_BASE_URL') === 'http://127.0.0.1:4000');
+    delete process.env.LITELLM_BASE_URL;
   }
 
   check('audit: chain verifies after master operations', verifyChain().ok === true, JSON.stringify(verifyChain()));
