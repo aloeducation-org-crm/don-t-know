@@ -241,14 +241,15 @@ export class HudOverlay {
     );
 
     this.speakBtn = this.makeBtn(
-      'Voice: On',
-      'Toggle spoken Web Speech replies',
-      'bh-btn',
+      '🔊',
+      'Toggle Zara spoken verbal confirmation',
+      'bh-btn bh-tool-icon',
       () => {
         this.callbacks.onMenuClick();
         this.callbacks.onToggleSpeak();
       },
     );
+    this.speakBtn.setAttribute('aria-label', 'Toggle spoken replies');
 
     // Sleek minimal AI Response Card (hidden when idle so main screen stays clutter-free)
     this.aiCard = document.createElement('div');
@@ -300,7 +301,7 @@ export class HudOverlay {
       },
     );
 
-    voiceBar.append(this.langBtn, this.micBtn, this.commandInput, screenBtn, fileBtn, menuBtn, fileInput);
+    voiceBar.append(this.langBtn, this.micBtn, this.commandInput, this.speakBtn, screenBtn, fileBtn, menuBtn, fileInput);
     this.dockWrapper.append(this.dockToggleBtn, this.aiCard, voiceBar);
 
     const dock = document.createElement('div');
@@ -829,7 +830,9 @@ export class HudOverlay {
   }
 
   public setSpeakEnabled(enabled: boolean): void {
-    this.speakBtn.textContent = enabled ? 'Voice: On' : 'Voice: Off';
+    this.speakBtn.textContent = enabled ? '🔊' : '🔇';
+    this.speakBtn.title = enabled ? 'Zara voice confirmation ON (click to mute)' : 'Zara voice confirmation MUTED (click to unmute)';
+    this.speakBtn.setAttribute('aria-label', enabled ? 'Mute Zara voice' : 'Unmute Zara voice');
   }
 
   public setCommandDraft(text: string): void {

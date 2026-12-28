@@ -50,7 +50,10 @@ import {
   saveMemory,
 } from './services/ZaraCapabilitiesClient.ts';
 import {
+  evaluateSecurityPolicy,
   fetchSecurityOverview,
+  fetchServerInventory,
+  fetchSystemMode,
   updateSystemMode,
   validateHardwareSafety,
   verifyAuditIntegrity,
@@ -127,21 +130,43 @@ class AloHangarScene extends xb.Script {
   private currentWorldYaw = 0;
   private readonly orbitRadius = 1.62;
 
-  private readonly handleFirstPointerDown = () => {
+  private readonly handleFirstPointerDown = (e: PointerEvent) => {
     this.core.getWorldCorePos(_audioPos);
     this.audio.playHangarActivate(_audioPos);
     this.audio.startAmbient();
-    // Auto-activate hands-free continuous voice after the browser's required single gesture
-    if (this.voiceAgent.isSupported() && !this.voiceAgent.isListening()) {
-      this.voiceAgent.startListening();
-      const bn = this.voiceAgent.getLang() === 'bn-BD';
+    // Skip auto-start if user clicked a HUD button (e.g. the Mic button itself) so click won't toggle it off
+    if (e.target instanceof Element && e.target.closest('.bh-voice-bar, #bh-hud-root button, .bh-modal-backdrop')) {
+      return;
+    }
+    this.initializeZaraVoice(true);
+  };
+
+  private initializeZaraVoice(announce: boolean): boolean {
+    const bn = this.voiceAgent.getLang() === 'bn-BD';
+    const voiceInfo = this.voiceAgent.getSelectedVoiceInfo(bn);
+    const introMsg = bn
+      ? 'আমি আলামিন অ্যাসিস্ট্যান্ট জারা বলছি। বাংলা ও ইংরেজি লাইভ ভয়েস এবং উবুন্টু সার্ভার কন্ট্রোল চালু হয়েছে। এখন স্বাভাবিকভাবে বলুন।'
+      : "I am Zara, Alamin's assistant. Bilingual live voice and Ubuntu server control are ready. Speak naturally anytime.";
+    const ok = announce && !this.hasIntroducedZara
+      ? this.voiceAgent.announceAndListen(introMsg)
+      : this.voiceAgent.startListening();
+
+    if (announce && !this.hasIntroducedZara) {
+      this.hasIntroducedZara = true;
+      this.chatPanel.streamMessage(introMsg);
+      this.hud.showAssistantCard({
+        label: `Zara · Voice Ready (${voiceInfo.name})`,
+        answer: introMsg,
+      });
+    } else if (ok) {
       this.hud.showToast(
         bn
           ? 'লাইভ ভয়েস চালু! এখন বাংলা বা ইংরেজিতে বলুন।'
           : 'Live voice active! Speak naturally in Bangla or English.',
       );
     }
-  };
+    return ok;
+  }
 
   private readonly handleKeyDown = (e: KeyboardEvent) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
@@ -645,13 +670,13 @@ class AloHangarScene extends xb.Script {
   }
 
   private toggleVoiceMic(): void {
-    const started = this.voiceAgent.toggleListening();
-    if (started) {
+    if (this.voiceAgent.isListening()) {
+      this.voiceAgent.stopListening();
       const bn = this.voiceAgent.getLang() === 'bn-BD';
-      this.hud.showToast(
-        bn ? 'শুনছি... এখন স্বাভাবিকভাবে কথা বলুন।' : 'Listening continuously — speak naturally.',
-      );
+      this.hud.showToast(bn ? 'ভয়েস লিসেনিং পজ করা হয়েছে।' : 'Voice listening paused.');
+      return;
     }
+    this.initializeZaraVoice(true);
   }
 
   private toggleVoiceLang(): void {
@@ -770,15 +795,37 @@ class AloHangarScene extends xb.Script {
       finish('বাংলা লাইভ ভয়েস চালু। আপনি স্বাভাবিকভাবে বলুন, আমি অটো কাজ করে দেব।');
       return;
     }
+    // Voice pause / wake hands-free controls
+    if (/^(stop listening|pause voice|sleep zara|stop mic)$|মাইক বন্ধ|চুপ করো|লিসেনিং বন্ধ/.test(q)) {
+      this.voiceAgent.stopListening();
+      const pauseMsg = bn
+        ? 'ভয়েস লিসেনিং পজ করা হয়েছে। আবার কথা বলতে মাইক বাটনে চাপ দিন।'
+        : 'Voice listening paused. Tap Speak whenever you need me again.';
+      this.chatPanel.streamMessage(pauseMsg);
+      this.hud.showToast(pauseMsg);
+      return;
+    }
+    if (/^(hey\s+|ok\s+|hi\s+)?zara$|(হেই\s+)?জারা$/.test(q)) {
+      const voiceInfo = this.voiceAgent.getSelectedVoiceInfo(bn);
+      this.triggerCorePulse();
+      finish(
+        bn
+          ? `জি, আমি জারা শুনছি (${voiceInfo.lang})। উবুন্টু সার্ভার বা যেকোনো কাজের নির্দেশ দিন।`
+          : `Yes, Zara is listening (${voiceInfo.lang}). Give me an Ubuntu server or assistant command.`,
+      );
+      return;
+    }
     if (
       q === 'hi' ||
       q === 'hello' ||
       q === 'hey' ||
+      q === 'status' ||
+      q === 'bot status' ||
+      q === 'zara status' ||
       q.includes('হ্যালো') ||
       q.includes('হাই') ||
       q.includes('কেমন আছো') ||
-      q.includes('কি অবস্থা') ||
-      q.includes('status')
+      q.includes('কি অবস্থা')
     ) {
       finish(
         bn
@@ -1038,6 +1085,103 @@ class AloHangarScene extends xb.Script {
         finish(res.spokenSummary);
       });
     };
+
+    // 1.3 Live Hands-Free Ubuntu Server Telemetry, Health & Zero-Trust Policy Commands
+    if (/(server|ubuntu)\s+(status|metrics|info|telemetry|stats|load)|list\s+servers|check\s+(cpu|ram|memory|uptime)|server\s+[ab]\b|সার্ভার(\s+এর)?\s*(স্ট্যাটাস|তথ্য|অবস্থা)|সিপিইউ|র‍্যাম|আপটাইম/.test(q)) {
+      this.triggerCorePulse();
+      void Promise.all([fetchServerInventory(), fetchSystemMode()]).then(([inv, sys]) => {
+        const host = inv.servers.find((s) => s.id === 'runtime-host');
+        const mode = sys.mode?.toUpperCase() ?? 'STANDARD';
+        const lines = inv.servers.map((s) => {
+          if (s.id === 'runtime-host') {
+            return `• ${s.name}: ONLINE · ${s.cpuCores ?? '?'} cores · RAM ${s.ramUsedPct ?? '?'}% of ${s.ramTotalGb ?? '?'} GB`;
+          }
+          return `• ${s.name}: ${s.status} (${s.reportedSpec ?? 'unverified'})`;
+        }).join('\n');
+        const summary = bn
+          ? `অ্যাক্টিভ হোস্ট অনলাইন। সিপিইউ ${host?.cpuCores ?? '?'} কোর, র‍্যাম ব্যবহার ${host?.ramUsedPct ?? '?'}%, মোড ${mode}। সার্ভার এ ও বি ফ্রেশ অডিটের অপেক্ষায় এবং অটো-ফেইলওভার বন্ধ আছে।`
+          : `Active host is online in ${mode} mode with ${host?.cpuCores ?? '?'} CPU cores and ${host?.ramUsedPct ?? '?'}% RAM used. Server A and B are pending fresh audit, and auto-failover is disabled.`;
+        this.hud.showAssistantCard({
+          label: `Zara · Ubuntu Server Telemetry (${mode})`,
+          answer: `${summary}\n\n${lines}`,
+        });
+        finish(summary);
+      }).catch(() => {
+        finish(bn ? 'সার্ভার স্ট্যাটাস আনতে সমস্যা হয়েছে।' : 'Could not reach the server telemetry endpoint.');
+      });
+      return;
+    }
+
+    if (/(server|ubuntu|system|api)\s+health|is\s+server\s+(up|ready|ok)|check\s+readiness|সার্ভার\s+হেলথ|হেলথ\s+চেক/.test(q)) {
+      this.triggerCorePulse();
+      void Promise.all([
+        fetch('/api/health').then((r) => r.json() as Promise<{ status?: string; uptimeSec?: number }>),
+        fetch('/api/ready').then((r) => r.json() as Promise<{ ready?: boolean; auditValid?: boolean }>),
+      ]).then(([h, rdy]) => {
+        const up = h.uptimeSec ?? 0;
+        const okAll = h.status === 'ok' && rdy.ready !== false;
+        const summary = bn
+          ? (okAll
+            ? `সার্ভার হেলথ ওকে। আপটাইম ${up} সেকেন্ড এবং অডিট চেইন বৈধ রয়েছে।`
+            : `সতর্কতা! সার্ভার রেডিনেস চেক ব্যর্থ হয়েছে।`)
+          : (okAll
+            ? `Server health is OK. Uptime ${up} seconds and audit chain integrity is valid.`
+            : `Warning! Server readiness check reported an issue.`);
+        this.hud.showAssistantCard({
+          label: `Zara · Ubuntu Health (${okAll ? 'OK' : 'WARN'})`,
+          answer: `${summary}\n\n• /api/health: ${h.status ?? 'unknown'}\n• /api/ready: ${String(rdy.ready)}\n• Audit Valid: ${String(rdy.auditValid)}`,
+          isError: !okAll,
+        });
+        finish(summary);
+      }).catch(() => {
+        finish(bn ? 'হেলথ এন্ডপয়েন্টে পৌঁছানো যায়নি।' : 'Could not reach server health endpoints.');
+      });
+      return;
+    }
+
+    // Zero-Trust Policy-Gated Ubuntu Operations (never runs unapproved shell commands!)
+    const ubuntuActionMatch: Array<{ re: RegExp; action: string; target: string; label: string }> = [
+      { re: /restart\s+(app|server|service|ubuntu|daemon)|রিস্টার্ট(\s+করো)?/, action: 'restart_application', target: 'alo-ubuntu-service', label: 'Restart Application' },
+      { re: /deploy\s+(prod|production|server|live)|প্রোডাকশন\s+ডিপ্লয়|ডিপ্লয়\s+করো/, action: 'deploy_production', target: 'production', label: 'Deploy Production' },
+      { re: /(modify|change|open|close|update)\s+(firewall|ufw)|ফায়ারওয়াল/, action: 'modify_firewall', target: 'ufw', label: 'Modify Firewall (UFW)' },
+      { re: /(change|edit|modify)\s+ssh|এসএসএইচ\s+কনফিগ/, action: 'change_ssh_config', target: 'sshd_config', label: 'Change SSH Config' },
+      { re: /install\s+(package|dependency|apt|npm|pip)|প্যাকেজ\s+ইনস্টল/, action: 'install_dependency', target: 'ubuntu-packages', label: 'Install Dependency' },
+      { re: /delete\s+(database|db|prod|production)|ডেটাবেস\s+ডিলিট|প্রোডাকশন\s+ফাইল\s+ডিলিট/, action: 'delete_database', target: 'production-db', label: 'Delete Database' },
+    ];
+    const matchedPolicy = ubuntuActionMatch.find((m) => m.re.test(q));
+    if (matchedPolicy) {
+      this.triggerCorePulse();
+      void evaluateSecurityPolicy({
+        action: matchedPolicy.action,
+        role: 'owner',
+        target: matchedPolicy.target,
+        promptText: text,
+      }).then((res) => {
+        let msg = '';
+        if (res.allowed) {
+          msg = bn
+            ? `পলিসি অনুযায়ী '${matchedPolicy.label}' অনুমোদিত হয়েছে।`
+            : `'${matchedPolicy.label}' is allowed by Zero-Trust policy.`;
+        } else if (res.requiresApproval) {
+          msg = bn
+            ? `'${matchedPolicy.label}' সরাসরি চালানো যাবে না — ওনার অনুমোদনের জন্য ব্রহ্মা Approvals কিউতে পাঠানো হয়েছে।`
+            : `'${matchedPolicy.label}' requires owner approval. I queued it in the Brahma Approvals panel and did not execute it.`;
+        } else {
+          msg = bn
+            ? `নিরাপত্তার কারণে '${matchedPolicy.label}' ব্লক করা হয়েছে: ${res.reason}`
+            : `Blocked '${matchedPolicy.label}' by Zero-Trust policy: ${res.reason}`;
+        }
+        this.hud.showAssistantCard({
+          label: `Zara · Policy Gate (${res.decision})`,
+          answer: `${msg}\n\n• Action: ${matchedPolicy.action}\n• Target: ${matchedPolicy.target}\n• Reason: ${res.reason}`,
+          isError: !res.allowed && !res.requiresApproval,
+        });
+        finish(msg);
+      }).catch(() => {
+        finish(bn ? 'সিকিউরিটি পলিসি চেক ব্যর্থ হয়েছে।' : 'Security policy evaluation failed.');
+      });
+      return;
+    }
 
     // 1.4 Direct Voice Routing for ALO Brahma Core & Zero-Trust Controls
     if (/brahma(\s+dashboard|\s+core)?|security center|owner dashboard|ব্রহ্মা(\s+ড্যাশবোর্ড)?|সিকিউরিটি সেন্টার/.test(q)) {

@@ -257,10 +257,33 @@ export class VoiceAgent {
 
   public setSpeakEnabled(enabled: boolean): void {
     this.speakEnabled = enabled;
-    if (!enabled && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+    if (!enabled) {
+      this.stopActiveAudio();
       this.isSpeaking = false;
+      if (this.listeningDesired) {
+        this.setStatus('listening');
+        this.scheduleRestart(350);
+      } else if (this.status !== 'unsupported') {
+        this.setStatus('idle');
+      }
     }
+  }
+
+  /** Returns the matched Web Speech API female voice details for Bangla or English. */
+  public getSelectedVoiceInfo(wantBangla = this.lang === 'bn-BD'): {
+    name: string;
+    lang: string;
+    supported: boolean;
+  } {
+    const voice = this.pickVoice(wantBangla);
+    if (voice) {
+      return { name: voice.name, lang: voice.lang, supported: true };
+    }
+    return {
+      name: wantBangla ? 'Server TTS (Kore bn-BD) / Default' : 'Server TTS (Kore en-US) / Default',
+      lang: wantBangla ? 'bn-BD' : 'en-US',
+      supported: typeof window !== 'undefined' && 'speechSynthesis' in window,
+    };
   }
 
   public getStatus(): VoiceStatus {
@@ -335,6 +358,26 @@ export class VoiceAgent {
     return this.startListening();
   }
 
+  /**
+   * Initializes hands-free continuous listening AND immediately delivers a verbal confirmation.
+   * Because speak() aborts recognition during playback and resumes after the 1100ms cooldown,
+   * Zara greets the user aloud with zero self-echo loop.
+   */
+  public announceAndListen(confirmationText: string): boolean {
+    if (!this.supported || !this.recognition) {
+      this.speak(confirmationText);
+      return false;
+    }
+    this.listeningDesired = true;
+    this.isExecuting = false;
+    this.processedResults.clear();
+    if (this.speakEnabled) {
+      this.speak(confirmationText);
+      return true;
+    }
+    return this.startListening();
+  }
+
   private stopActiveAudio(): void {
     if (this.activeAudio) {
       try {
@@ -397,12 +440,24 @@ export class VoiceAgent {
     if (matchedVoice) utter.voice = matchedVoice;
     utter.rate = wantBangla ? 0.98 : 1.02;
     utter.pitch = 1.08;
+    let done = false;
+    let safetyTimer: number | null = null;
+    const finishOnce = () => {
+      if (done) return;
+      done = true;
+      if (safetyTimer !== null) {
+        window.clearTimeout(safetyTimer);
+        safetyTimer = null;
+      }
+      finishSpeaking();
+    };
+    safetyTimer = window.setTimeout(finishOnce, 12000);
     utter.onstart = () => {
       this.isSpeaking = true;
       this.setStatus('speaking');
     };
-    utter.onend = finishSpeaking;
-    utter.onerror = finishSpeaking;
+    utter.onend = finishOnce;
+    utter.onerror = finishOnce;
     window.speechSynthesis.speak(utter);
   }
 
@@ -444,9 +499,9 @@ export class VoiceAgent {
       }
     };
 
-    // Try real South Asian female voice from /api/tts (timeout safely to browser fallback)
+    // Try real South Asian female voice from /api/tts (timeout promptly to Web Speech API fallback)
     const controller = new AbortController();
-    const abortTimer = window.setTimeout(() => controller.abort(), 9000);
+    const abortTimer = window.setTimeout(() => controller.abort(), 4500);
     fetch('/api/tts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
