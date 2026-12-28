@@ -153,6 +153,44 @@ export function setIncidentStatus(id: string, status: 'applied-verified' | 'roll
   return true;
 }
 
+const JOURNAL_SVC_RE = /^[a-zA-Z0-9@_.\-]{1,80}$/;
+/** Evidence collection: last journal lines for a service (read-only, allowlisted binary).
+ *  In the sandbox there is no systemd journal → honest unavailable. Never writes. */
+export async function collectJournalEvidence(service: string): Promise<{ ok: boolean; service: string; evidence: string }> {
+  if (!JOURNAL_SVC_RE.test(service)) return { ok: false, service, evidence: 'Refused: invalid service name.' };
+  const r = await execAllowlisted('/usr/bin/journalctl', ['-u', service, '-n', '40', '--no-pager', '-o', 'short-iso'], 5000).catch(() => ({ value: '', ok: false }));
+  if (!r.ok || !r.value.trim()) return { ok: false, service, evidence: `journalctl unavailable or empty for ${service} on this host (expected in sandbox; real on Server A).` };
+  return { ok: true, service, evidence: r.value.slice(0, 1900) };
+}
+
+/**
+ * Post-repair verification: an incident counts as resolved ONLY when the
+ * actual service state is 'active' again (from a fresh telemetry snapshot).
+ * Manual status flips remain possible via setIncidentStatus (owner action),
+ * but this path never trusts a claim without a health check.
+ */
+export function verifyIncidentRemediation(services: Record<string, string>): { checked: number; resolved: string[]; stillFailing: string[] } {
+  const s = getStore();
+  const resolved: string[] = [];
+  const stillFailing: string[] = [];
+  let checked = 0;
+  for (const inc of s.incidents) {
+    if (inc.status !== 'open' && inc.status !== 'awaiting-approval') continue;
+    const state = services[inc.service];
+    if (!state || state === 'unavailable') continue;
+    checked++;
+    if (state === 'active') {
+      inc.status = 'applied-verified';
+      inc.evidence = `${inc.evidence} | Post-repair check ${new Date().toISOString()}: systemctl is-active ${inc.service} → active`;
+      resolved.push(inc.id);
+    } else {
+      stillFailing.push(inc.id);
+    }
+  }
+  if (resolved.length) touch();
+  return { checked, resolved, stillFailing };
+}
+
 export async function recordHeartbeat(deviceId: string): Promise<ServerReport> {
   const telemetry = await collectTelemetry();
   const report: ServerReport = { deviceId, ts: now(), telemetry: telemetry as unknown as Record<string, unknown> };

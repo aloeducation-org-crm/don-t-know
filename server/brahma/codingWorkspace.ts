@@ -64,7 +64,11 @@ export async function cloneWorkspace(owner: string, repo: string, branch?: strin
   if (branch && /^[A-Za-z0-9_./-]{1,80}$/.test(branch)) args.push('--branch', branch);
   args.push(url, dir);
   const r = await exec('git', args, WS_ROOT, gitEnvWithToken(), 180000);
-  if (!r.ok) return { ok: false, error: `Clone failed: ${r.stderr.slice(0, 400)}` };
+  if (!r.ok) {
+    // Failed-clone cleanup: never leave a partial tree behind.
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    return { ok: false, error: `Clone failed: ${r.stderr.slice(0, 400)}` };
+  }
   const branchOut = await exec('git', ['rev-parse', '--abbrev-ref', 'HEAD'], dir, scrubEnv(), 10000);
   const rec: WorkspaceRecord = { id, owner, repo, branch: branchOut.stdout.trim() || branch || 'HEAD', dir, createdAt: new Date().toISOString(), changes: [] };
   const s = getStore();
@@ -79,9 +83,39 @@ export function listWorkspaces(): WorkspaceRecord[] { return getStore().workspac
 function safeJoin(ws: WorkspaceRecord, rel: string): string | null {
   const clean = rel.replace(/^\/+/, '');
   if (clean.split('/').includes('..')) return null;
-  const abs = path.resolve(ws.dir, clean);
-  if (!abs.startsWith(path.resolve(ws.dir) + path.sep) && abs !== path.resolve(ws.dir)) return null;
+  const root = path.resolve(ws.dir);
+  const abs = path.resolve(root, clean);
+  if (abs !== root && !abs.startsWith(root + path.sep)) return null;
+  // Symlink-escape guard: lexical checks pass for in-workspace symlinks that
+  // point outside. Resolve the real location of the deepest existing
+  // ancestor (the path itself when it exists) and require containment.
+  let probe = abs;
+  while (!fs.existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  try {
+    const realRoot = fs.realpathSync(root);
+    const real = fs.realpathSync(probe);
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return null;
+  } catch { return null; }
   return abs;
+}
+
+/** Owner-initiated cleanup: remove workspace dir (must live under WS_ROOT) + record. */
+export function deleteWorkspace(id: string): { ok: boolean; error?: string } {
+  const ws = findWs(id);
+  if (!ws) return { ok: false, error: 'Workspace not found.' };
+  const root = path.resolve(WS_ROOT);
+  const dir = path.resolve(ws.dir);
+  if (dir !== root && !dir.startsWith(root + path.sep)) return { ok: false, error: 'Refusing to delete: workspace directory is outside the managed workspaces root (safety).' };
+  fs.rmSync(dir, { recursive: true, force: true });
+  const s = getStore();
+  s.workspaces = s.workspaces.filter((w) => w.id !== id);
+  touch();
+  audit('system', 'agent', `coding:delete:${ws.repo}`, 'allowed', id);
+  return { ok: true };
 }
 const isEnvFile = (rel: string) => /(^|\/)\.env($|\.)/.test(rel) && !rel.endsWith('.env.example');
 

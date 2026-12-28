@@ -61,9 +61,66 @@ export async function homeAssistantCall(domain: string, service: string, entityI
   }, 15000);
   return { ok: r.ok, status: r.status, detail: r.ok ? `HA ${domain}.${service} → ${entityId} accepted (HTTP ${r.status}). Verify state via /states.` : `HA HTTP ${r.status}: ${r.body.slice(0, 200)}`, error: r.ok ? undefined : r.body.slice(0, 200) };
 }
-export const HA_DISRUPTIVE_DOMAINS = ['lock', 'alarm_control_panel', 'climate', 'cover', 'fan'];
+export const HA_DISRUPTIVE_DOMAINS = ['lock', 'alarm_control_panel', 'climate', 'cover', 'fan', 'valve'];
 
-/** Spotify: exchange OAuth code server-side (secrets never leave server). */
+function haConfig(): { base: string; token: string } {
+  return { base: (process.env.HOMEASSISTANT_URL || '').replace(/\/$/, ''), token: (process.env.HOMEASSISTANT_TOKEN || '').trim() };
+}
+
+/** Service capability discovery: which domains/services this HA instance exposes. */
+export async function homeAssistantServices(): Promise<{ ok: boolean; domains?: Array<{ domain: string; services: string[] }>; error?: string }> {
+  const { base, token } = haConfig();
+  if (!base || !token) return { ok: false, error: 'HOMEASSISTANT_URL/TOKEN not configured.' };
+  const r = await timed(`${base}/api/services`, { headers: { Authorization: `Bearer ${token}` } }, 15000);
+  if (!r.ok) return { ok: false, error: `HA services HTTP ${r.status}: ${r.body.slice(0, 200)}` };
+  try {
+    const j = JSON.parse(r.body) as Record<string, Record<string, unknown>>;
+    const domains = Object.entries(j).map(([domain, services]) => ({ domain, services: Object.keys(services).slice(0, 40) })).slice(0, 60);
+    return { ok: true, domains };
+  } catch { return { ok: false, error: 'HA returned invalid JSON for /api/services.' }; }
+}
+
+/** Single-entity verified read. Unknown entity → honest 404-style error, never a guessed state. */
+export async function homeAssistantEntity(entityId: string): Promise<{ ok: boolean; entity?: { entity: string; state: string; attributes: Record<string, unknown> }; error?: string }> {
+  const { base, token } = haConfig();
+  if (!base || !token) return { ok: false, error: 'HOMEASSISTANT_URL/TOKEN not configured.' };
+  if (!/^[a-z_]+\.[a-z0-9_]+$/i.test(entityId)) return { ok: false, error: `Invalid entity id '${entityId}'.` };
+  const r = await timed(`${base}/api/states/${encodeURIComponent(entityId)}`, { headers: { Authorization: `Bearer ${token}` } }, 15000);
+  if (!r.ok) return { ok: false, error: `HA entity read HTTP ${r.status}: ${r.body.slice(0, 200)}` };
+  try {
+    const j = JSON.parse(r.body) as { entity_id: string; state: string; attributes?: Record<string, unknown> };
+    const attrs = j.attributes || {};
+    const friendly = attrs.friendly_name ? { friendly_name: attrs.friendly_name } : {};
+    return { ok: true, entity: { entity: j.entity_id, state: String(j.state), attributes: { ...friendly, ...(typeof attrs.current_temperature === 'number' ? { current_temperature: attrs.current_temperature } : {}), ...(typeof attrs.temperature === 'number' ? { temperature: attrs.temperature } : {}) } } };
+  } catch { return { ok: false, error: 'HA returned invalid JSON for entity.' }; }
+}
+
+/**
+ * Verified action: read before → call → read after. Success is only claimed
+ * when the after-state matches the expected state (or, without an explicit
+ * expectation, when the entity is readable after and the call was accepted —
+ * reported with `changed` so the UI never overstates).
+ */
+export async function homeAssistantCallVerified(domain: string, service: string, entityId: string, data: Record<string, unknown> = {}, expectedState?: string) {
+  const before = await homeAssistantEntity(entityId);
+  if (!before.ok) return { ok: false, verified: false, detail: `Pre-call entity verification failed — refusing to act on unverified target. ${before.error || ''}`.trim(), error: before.error };
+  const call = await homeAssistantCall(domain, service, entityId, data);
+  if (!call.ok) return { ok: false, verified: false, before: before.entity, detail: `Call failed: ${call.detail || call.error || 'unknown'}`, error: call.error };
+  await new Promise((res) => setTimeout(res, 700));
+  const after = await homeAssistantEntity(entityId);
+  if (!after.ok) return { ok: false, verified: false, before: before.entity, detail: `Call accepted but post-call read failed — state UNVERIFIED: ${after.error || 'unknown'}`, error: after.error };
+  const changed = before.entity!.state !== after.entity!.state;
+  const verified = expectedState ? after.entity!.state === expectedState : true;
+  return {
+    ok: true, verified,
+    before: before.entity, after: after.entity, changed,
+    detail: verified
+      ? `Verified: ${entityId} ${before.entity!.state} → ${after.entity!.state}${expectedState ? ` (expected ${expectedState})` : ''}.`
+      : `NOT verified: ${entityId} is '${after.entity!.state}', expected '${expectedState}'. Device did not reach the requested state.`,
+  };
+}
+
+/** Spotify: legacy env-based exchange kept for compatibility; the OAuth flow in spotifyOAuth.ts is canonical. */
 export async function spotifyExchangeCode(code: string): Promise<{ ok: boolean; hasToken: boolean; error?: string; detail: string }> {
   const clientId = (process.env.SPOTIFY_CLIENT_ID || '').trim();
   const clientSecret = (process.env.SPOTIFY_CLIENT_SECRET || '').trim();
@@ -82,8 +139,11 @@ export async function spotifyExchangeCode(code: string): Promise<{ ok: boolean; 
 }
 
 export async function spotifyApi(path: string): Promise<{ ok: boolean; status: number; data: unknown; error?: string }> {
-  const token = (process.env.SPOTIFY_ACCESS_TOKEN || '').trim();
-  if (!token) return { ok: false, status: 0, data: null, error: 'SPOTIFY_ACCESS_TOKEN not set (complete OAuth exchange, store token server-side).' };
+  // Prefer the OAuth-stored token (auto-refresh); fall back to a vault-set
+  // SPOTIFY_ACCESS_TOKEN env only when no OAuth connection exists.
+  let token = (await getSpotifyAccessToken()).token || '';
+  if (!token) token = (process.env.SPOTIFY_ACCESS_TOKEN || '').trim();
+  if (!token) return { ok: false, status: 0, data: null, error: 'No Spotify token available. Complete the owner connect flow (GET /integrations/spotify/auth-url) so tokens are stored server-side, or set SPOTIFY_ACCESS_TOKEN from your vault.' };
   if (!path.startsWith('/v1/')) return { ok: false, status: 400, data: null, error: 'Only /v1/... Spotify API paths allowed.' };
   const r = await timed(`https://api.spotify.com${path}`, { headers: { Authorization: `Bearer ${token}` } }, 15000);
   let data: unknown = r.body;

@@ -12,7 +12,8 @@
     "lint": "tsc --noEmit",
     "test:brahma": "tsx tests/brahma-security.test.ts",
     "test:brahma:integration": "tsx tests/brahma-integration.test.ts",
-    "test:brahma:gaps": "tsx tests/brahma-gaps.test.ts"
+    "test:brahma:gaps": "tsx tests/brahma-gaps.test.ts",
+    "test:brahma:production": "tsx tests/brahma-production.test.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-simd-compat": "^0.19.3",

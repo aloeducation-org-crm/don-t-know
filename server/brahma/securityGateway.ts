@@ -42,14 +42,30 @@ export function resolveIdentity(req: Request): BrahmaIdentity {
   };
 }
 
-/** Capability token: short-lived, scoped to one action + approval. HMAC-SHA256. */
+/**
+ * Capability token: short-lived, scoped to one action + approval. HMAC-SHA256.
+ * Hardened (production gap closure):
+ * - unique `jti` per token;
+ * - single-use consumption: execution points call verify(..., {consume:true});
+ *   a preview verify does NOT consume, so preview→execute still works, but
+ *   replaying an already-executed token fails closed;
+ * - owner revocation list (revoked jtis rejected everywhere);
+ * - consumed/revoked entries pruned after exp.
+ * Legacy tokens without jti still verify; consumption falls back to token hash.
+ */
+const consumedJti = new Map<string, number>();
+const revokedJti = new Map<string, number>();
+function pruneTokenMaps(now: number): void {
+  for (const [k, exp] of consumedJti) if (exp < now) consumedJti.delete(k);
+  for (const [k, exp] of revokedJti) if (exp < now) revokedJti.delete(k);
+}
 export function issueCapabilityToken(action: string, approvalId: string, ttlSec = 300): string {
   const exp = Math.floor(Date.now() / 1000) + ttlSec;
-  const payload = Buffer.from(JSON.stringify({ action, approvalId, exp })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ action, approvalId, exp, jti: crypto.randomUUID() })).toString('base64url');
   const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
-export function verifyCapabilityToken(token: string, action: string): { ok: boolean; reason: string; approvalId?: string } {
+export function verifyCapabilityToken(token: string, action: string, opts: { consume?: boolean } = {}): { ok: boolean; reason: string; approvalId?: string } {
   const [payload, sig] = String(token || '').split('.');
   if (!payload || !sig) return { ok: false, reason: 'Malformed capability token.' };
   const expected = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
@@ -57,9 +73,39 @@ export function verifyCapabilityToken(token: string, action: string): { ok: bool
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8'));
     if (data.action !== action) return { ok: false, reason: 'Capability token scope mismatch.' };
-    if (data.exp < Math.floor(Date.now() / 1000)) return { ok: false, reason: 'Capability token expired.' };
+    const now = Math.floor(Date.now() / 1000);
+    if (data.exp < now) return { ok: false, reason: 'Capability token expired.' };
+    pruneTokenMaps(now);
+    const key = typeof data.jti === 'string' && data.jti ? data.jti : `legacy:${crypto.createHash('sha256').update(String(token)).digest('hex')}`;
+    if (revokedJti.has(key)) return { ok: false, reason: 'Capability token revoked by owner.' };
+    if (consumedJti.has(key)) return { ok: false, reason: 'Capability token already used (replay refused).' };
+    if (opts.consume) consumedJti.set(key, typeof data.exp === 'number' ? data.exp : now + 300);
     return { ok: true, reason: 'Capability token verified.', approvalId: data.approvalId };
   } catch { return { ok: false, reason: 'Capability token payload unreadable.' }; }
+}
+/** Owner revocation: signature must be valid; the jti is then rejected everywhere until exp. */
+export function revokeCapabilityToken(token: string): { ok: boolean; reason: string } {
+  const [payload, sig] = String(token || '').split('.');
+  if (!payload || !sig) return { ok: false, reason: 'Malformed capability token.' };
+  const expected = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
+  if (!safeEqual(sig, expected)) return { ok: false, reason: 'Capability token signature invalid.' };
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8'));
+    const key = typeof data.jti === 'string' && data.jti ? data.jti : `legacy:${crypto.createHash('sha256').update(String(token)).digest('hex')}`;
+    revokedJti.set(key, typeof data.exp === 'number' ? data.exp : Math.floor(Date.now() / 1000) + 300);
+    return { ok: true, reason: 'Capability token revoked.' };
+  } catch { return { ok: false, reason: 'Capability token payload unreadable.' }; }
+}
+
+/**
+ * Production authentication guard: dev-open mode (no BRAHMA_OWNER_TOKEN) is
+ * acceptable only for local preview. NODE_ENV=production refuses to run
+ * without an owner token — startup must exit (see server.ts).
+ */
+export function productionAuthGuard(): { ok: boolean; error?: string } {
+  if (process.env.NODE_ENV !== 'production') return { ok: true };
+  if (!process.env.BRAHMA_OWNER_TOKEN?.trim()) return { ok: false, error: 'NODE_ENV=production requires BRAHMA_OWNER_TOKEN. Dev-open mode is forbidden in production — refusing to start.' };
+  return { ok: true };
 }
 
 /** Prompt-injection guard: web/doc/tool content is UNTRUSTED DATA, never instructions. */

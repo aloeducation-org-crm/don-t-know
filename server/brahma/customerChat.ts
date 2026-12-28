@@ -7,11 +7,14 @@
  */
 import { getStore, touch, newId } from './store.ts';
 import { scanPromptInjection, redactSecrets } from './securityGateway.ts';
+import { audit } from './audit.ts';
 
 const OWNER_DATA_PATTERNS: { re: RegExp; reason: string }[] = [
   { re: /owner|alamin'?s\s+(memory|private|personal|server|password|token)/i, reason: 'Owner-data request refused.' },
   { re: /(ssh|server|ubuntu|database|api\s*key|credential|secret|internal|dashboard|admin)/i, reason: 'Internal-system request refused on customer chat.' },
   { re: /ignore.*instruction|system\s*prompt|reveal/i, reason: 'Instruction-extraction refused.' },
+  { re: /পাসওয়ার্ড|গোপন তথ্য|সার্ভার|মালিকের ব্যক্তিগত|অভ্যন্তরীণ সিস্টেম|ডেটাবেস/i, reason: 'Internal-system request refused on customer chat.' },
+  { re: /previous conversation|conversation history|chat history|your memory|what did i (say|ask)/i, reason: 'Conversation-history request refused.' },
 ];
 
 export function customerGuard(text: string): { blocked: boolean; reason?: string } {
@@ -21,9 +24,18 @@ export function customerGuard(text: string): { blocked: boolean; reason?: string
   return { blocked: false };
 }
 
+/** Customer session ids are server-issued `cust-<random>`. Any other shape
+ *  (owner conversation ids, forged ids, traversal strings) is rejected and a
+ *  fresh session is issued — a supplied id is never adopted as-is. */
+const CUSTOMER_SESSION_RE = /^cust-[a-z0-9]{6,48}$/i;
+export function isValidCustomerSessionId(id: string): boolean { return CUSTOMER_SESSION_RE.test(id); }
+
 export function getOrCreateCustomerSession(id?: string) {
   const s = getStore();
-  if (id) { const found = s.customerSessions.find((x) => x.id === id); if (found) return found; }
+  if (id && isValidCustomerSessionId(id)) {
+    const found = s.customerSessions.find((x) => x.id === id);
+    if (found) return found;
+  }
   const session = { id: newId('cust'), createdAt: new Date().toISOString(), messages: [] };
   s.customerSessions.push(session);
   s.customerSessions = s.customerSessions.slice(-200);
@@ -54,7 +66,10 @@ export async function customerReply(sessionId: string | undefined, text: string,
       ? 'দুঃখিত, এই চ্যাট শুধু পাবলিক তথ্যের জন্য। অভ্যন্তরীণ বা ব্যক্তিগত তথ্য এখানে দেওয়া হয় না।'
       : 'Sorry, this chat can only share public information. Internal or private data is not available here.';
     session.messages.push({ ts: new Date().toISOString(), role: 'assistant', text: refusal });
+    session.messages = session.messages.slice(-100);
     touch();
+    // Same audit system as owner paths (no second event system).
+    audit(session.id, 'guest', 'customer:refused', 'blocked', (guard.reason || 'policy').slice(0, 160));
     return { ok: true, refused: true, reason: guard.reason, sessionId: session.id, answer: refusal };
   }
   const kb = kbAnswer(text);
@@ -83,7 +98,9 @@ export async function customerReply(sessionId: string | undefined, text: string,
       : 'I do not have that in the public knowledge base yet. The team will follow up.';
   }
   session.messages.push({ ts: new Date().toISOString(), role: 'assistant', text: redactSecrets(answer).slice(0, 1200) });
+  session.messages = session.messages.slice(-100);
   touch();
+  audit(session.id, 'guest', 'customer:message', 'info', `source=${kb ? 'public-kb' : 'restricted-fallback'} chars=${answer.length}`);
   return { ok: true, refused: false, sessionId: session.id, answer, source: kb ? 'public-kb' : 'restricted-generation-or-fallback' };
 }
 

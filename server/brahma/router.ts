@@ -32,11 +32,15 @@ import { updateMemory, exportMemories, importMemories, looksLikeSecret } from '.
 import { enqueueAgentTask, queueStats, setAgentConfig } from './agentTasks.ts';
 import { cloneWorkspace, listWorkspaces, listWorkspaceFiles, readWorkspaceFile, writeWorkspaceFile, runWorkspaceCheck, workspaceDiff, pushWorkspace } from './codingWorkspace.ts';
 import { transcribeAudio, synthesizeSpeech } from './voiceServices.ts';
-import { homeAssistantCall, HA_DISRUPTIVE_DOMAINS, spotifyExchangeCode, spotifyApi } from './integrations2.ts';
+import { homeAssistantCall, homeAssistantServices, homeAssistantEntity, homeAssistantCallVerified, HA_DISRUPTIVE_DOMAINS, spotifyApi } from './integrations2.ts';
 import { poiSearch } from './geo.ts';
 import { powerCheck } from './hardware.ts';
-import { detectIncidents, listIncidents, requestIncidentFix, setIncidentStatus } from './serverAgent.ts';
-import { verifyChain as _vc } from './audit.ts';
+import { detectIncidents, listIncidents, requestIncidentFix, setIncidentStatus, collectJournalEvidence, verifyIncidentRemediation } from './serverAgent.ts';
+import { createSpotifyAuthUrl, exchangeSpotifyCode, spotifyConnectionStatus, revokeSpotifyConnection } from './spotifyOAuth.ts';
+import { resticInit, resticBackup, resticSnapshots, resticRestore, resticCheck } from './backup.ts';
+import { deleteWorkspace } from './codingWorkspace.ts';
+import { runtimeReadiness } from './runtimeReadiness.ts';
+import { revokeCapabilityToken } from './securityGateway.ts';
 
 function id(req: Request): BrahmaIdentity { return resolveIdentity(req); }
 function denyWrite(identity: BrahmaIdentity, res: Response): boolean {
@@ -515,7 +519,8 @@ export function createBrahmaRouter(): Router {
       res.status(403).json({ ok: false, needsApproval: true, approvalId: approval.id, detail: `Owner approval required. ${preview.reason} Approval ${approval.id} created — decide it, then retry push with the issued capability token.` });
       return;
     }
-    const out = await pushWorkspace(String(req.params.wsid), String(req.body?.message || ''), token, verifyCapabilityToken);
+    // Execution consumes the token (single-use); the preview above did not.
+    const out = await pushWorkspace(String(req.params.wsid), String(req.body?.message || ''), token, (t, a) => verifyCapabilityToken(t, a, { consume: true }));
     res.status(out.ok ? 200 : 502).json({ ok: out.ok, error: out.error, detail: out.detail });
   });
 
@@ -534,8 +539,34 @@ export function createBrahmaRouter(): Router {
   // ===== Spotify / Home Assistant calls (Stage 8/10) =====
   r.post('/integrations/spotify/exchange', async (req, res) => {
     const identity = id(req); if (denyWrite(identity, res)) return;
-    const out = await spotifyExchangeCode(String(req.body?.code || ''));
+    // Secure flow: code + single-use state (CSRF). Tokens stored server-side only.
+    const out = await exchangeSpotifyCode(String(req.body?.code || ''), String(req.body?.state || ''));
+    audit(identity.id, identity.role, 'spotify:exchange', out.ok ? 'executed' : 'failed', out.detail.slice(0, 120));
     res.json({ ok: out.ok, ...out });
+  });
+  r.get('/integrations/spotify/status', (_req, res) => res.json({ ok: true, connection: spotifyConnectionStatus() }));
+  r.get('/integrations/spotify/auth-url', (req, res) => {
+    const identity = id(req);
+    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required to start Spotify connect.' }); return; }
+    const out = createSpotifyAuthUrl();
+    res.status(out.ok ? 200 : 503).json({ ok: out.ok, authUrl: out.authUrl, expiresInSec: out.expiresInSec, error: out.error, missing: out.missing });
+  });
+  // OAuth callback (browser lands here after Spotify consent). Validates state,
+  // exchanges code server-side, NEVER returns tokens. Minimal HTML response.
+  r.get('/integrations/spotify/callback', async (req, res) => {
+    const code = String(req.query.code || ''), state = String(req.query.state || '');
+    const out = await exchangeSpotifyCode(code, state);
+    audit('spotify-oauth', 'guest', 'spotify:callback', out.ok ? 'executed' : 'failed', out.detail.slice(0, 120));
+    res.status(out.ok ? 200 : 400).type('html').send(out.ok
+      ? '<!doctype html><title>Spotify connected</title><body style="font-family:system-ui;padding:2rem"><h2>Spotify connected to ALO BRAHMA</h2><p>Tokens are stored server-side only. You can close this tab and return to BRAHMA.</p></body>'
+      : `<!doctype html><title>Spotify connect failed</title><body style="font-family:system-ui;padding:2rem"><h2>Spotify connect failed</h2><p>${String(out.detail).replace(/[<>&]/g, '')}</p><p>Return to BRAHMA and restart the connect flow.</p></body>`);
+  });
+  r.post('/integrations/spotify/revoke', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    if (identity.role !== 'owner') { res.status(403).json({ ok: false, error: 'Spotify revoke requires owner.' }); return; }
+    const out = revokeSpotifyConnection();
+    audit(identity.id, identity.role, 'spotify:revoke', 'allowed', out.detail.slice(0, 120));
+    res.json({ ok: out.ok, detail: out.detail });
   });
   r.get('/integrations/spotify/profile', async (_req, res) => { const r0 = await spotifyApi('/v1/me'); res.json({ ok: r0.ok, status: r0.status, profile: r0.ok ? r0.data : undefined, error: r0.error }); });
   r.get('/integrations/spotify/devices', async (_req, res) => { const r0 = await spotifyApi('/v1/me/player/devices'); res.json({ ok: r0.ok, status: r0.status, data: r0.ok ? r0.data : undefined, error: r0.error }); });
@@ -544,13 +575,22 @@ export function createBrahmaRouter(): Router {
     const identity = id(req); if (denyWrite(identity, res)) return;
     const domain = String(req.body?.domain || ''), service = String(req.body?.service || ''), entityId = String(req.body?.entityId || '');
     if (!domain || !service || !entityId) { res.status(400).json({ ok: false, error: 'domain, service, entityId required' }); return; }
+    const action = `home-assistant:${domain}.${service}:${entityId}`;
     if (HA_DISRUPTIVE_DOMAINS.includes(domain)) {
-      const approval = createApproval(identity, `home-assistant:${domain}.${service}:${entityId}`, 'approval', `Disruptive smart-home action ${domain}.${service} on ${entityId}.`, { data: req.body?.data || {} });
-      res.status(403).json({ ok: false, needsApproval: true, approvalId: approval.id, detail: `Domain '${domain}' is disruptive — owner approval ${approval.id} required before execution.` });
-      return;
+      const token = String(req.body?.capabilityToken || '');
+      if (token) {
+        // Single-use: verify + consume before ANY execution.
+        const v = verifyCapabilityToken(token, action, { consume: true });
+        if (!v.ok) { res.status(403).json({ ok: false, needsApproval: true, detail: `Disruptive domain '${domain}' capability token rejected: ${v.reason}` }); return; }
+      } else {
+        const approval = createApproval(identity, action, 'approval', `Disruptive smart-home action ${domain}.${service} on ${entityId}.`, { data: req.body?.data || {} });
+        res.status(403).json({ ok: false, needsApproval: true, approvalId: approval.id, detail: `Domain '${domain}' is disruptive — owner approval ${approval.id} required before execution. After approval, retry with the issued capabilityToken.` });
+        return;
+      }
     }
-    const out = await homeAssistantCall(domain, service, entityId, req.body?.data || {});
-    audit(identity.id, identity.role, `ha:call:${domain}.${service}`, out.ok ? 'executed' : 'failed', entityId);
+    // Verified execution: pre-read → call → post-read; never claim change without state proof.
+    const out = await homeAssistantCallVerified(domain, service, entityId, req.body?.data || {}, req.body?.expectedState ? String(req.body.expectedState) : undefined);
+    audit(identity.id, identity.role, `ha:call-verified:${domain}.${service}`, out.ok && out.verified !== false ? 'executed' : 'failed', `${entityId} verified=${String(out.verified)}`);
     res.status(out.ok ? 200 : 502).json({ ok: out.ok, ...out });
   });
 
@@ -605,6 +645,93 @@ export function createBrahmaRouter(): Router {
     const identity = id(req);
     if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required.' }); return; }
     res.json({ ok: true, chain: verifyChain(), providers: await providerStatuses(), queue: queueStats(), store: storeStats() });
+  });
+
+  // ===== Production gap closure: runtime readiness =====
+  r.get('/runtime/readiness', async (req, res) => {
+    const identity = id(req);
+    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required.' }); return; }
+    res.json({ ok: true, ...(await runtimeReadiness()) });
+  });
+
+  // ===== Home Assistant discovery (verified reads) =====
+  r.get('/integrations/home-assistant/services', async (req, res) => {
+    const identity = id(req);
+    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required.' }); return; }
+    const out = await homeAssistantServices();
+    res.status(out.ok ? 200 : 502).json({ ok: out.ok, domains: out.domains, error: out.error });
+  });
+  r.get('/integrations/home-assistant/entity/:entityId', async (req, res) => {
+    const identity = id(req);
+    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required.' }); return; }
+    const out = await homeAssistantEntity(String(req.params.entityId));
+    res.status(out.ok ? 200 : 502).json({ ok: out.ok, entity: out.entity, error: out.error });
+  });
+
+  // ===== Coding workspace: owner cleanup =====
+  r.delete('/coding/:wsid', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    if (identity.role !== 'owner') { res.status(403).json({ ok: false, error: 'Workspace delete requires owner.' }); return; }
+    const out = deleteWorkspace(String(req.params.wsid));
+    res.status(out.ok ? 200 : 404).json({ ok: out.ok, error: out.error });
+  });
+
+  // ===== Restic backup operations (encrypted repo; restore isolated only) =====
+  r.post('/backup/restic/init', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = await resticInit();
+    audit(identity.id, identity.role, 'backup:restic-init', out.ok ? 'allowed' : 'failed', out.detail.slice(0, 160));
+    res.status(out.ok ? 200 : 502).json({ ok: out.ok, detail: out.detail });
+  });
+  r.post('/backup/restic/backup', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const paths = Array.isArray(req.body?.paths) ? req.body.paths.map(String) : undefined;
+    const out = await resticBackup(identity.id, paths);
+    res.status(out.ok ? 200 : 502).json({ ok: out.ok, record: out.record, detail: out.detail });
+  });
+  r.get('/backup/restic/snapshots', async (req, res) => {
+    const identity = id(req);
+    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required.' }); return; }
+    const out = await resticSnapshots();
+    res.json({ ok: true, ...out });
+  });
+  r.post('/backup/restic/restore', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = await resticRestore(req.body?.snapshotId ? String(req.body.snapshotId) : undefined);
+    audit(identity.id, identity.role, 'backup:restic-restore', out.ok ? 'executed' : 'failed', (out.targetDir || '').slice(0, 120));
+    res.status(out.ok ? 200 : 502).json({ ok: out.ok, ...out });
+  });
+  r.post('/backup/restic/check', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = await resticCheck();
+    res.status(out.ok ? 200 : 502).json({ ok: out.ok, detail: out.detail });
+  });
+
+  // ===== Auto-heal: evidence + verified remediation =====
+  r.get('/autoheal/incidents/:id/evidence', async (req, res) => {
+    const identity = id(req);
+    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required.' }); return; }
+    const inc = listIncidents().find((i) => i.id === req.params.id);
+    if (!inc) { res.status(404).json({ ok: false, error: 'Incident not found.' }); return; }
+    const journal = await collectJournalEvidence(inc.service);
+    res.json({ ok: true, incident: inc, journal });
+  });
+  r.post('/autoheal/incidents/:id/verify-remediation', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const telemetry = await collectTelemetry();
+    const services = ((telemetry.services?.value || {}) as Record<string, string>);
+    const result = verifyIncidentRemediation(services);
+    audit(identity.id, identity.role, 'autoheal:verify-remediation', 'executed', `resolved=${result.resolved.join(',') || 'none'} still=${result.stillFailing.join(',') || 'none'}`);
+    res.json({ ok: true, ...result, services });
+  });
+
+  // ===== Capability token revocation (owner) =====
+  r.post('/security/revoke-capability', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    if (identity.role !== 'owner') { res.status(403).json({ ok: false, error: 'Token revocation requires owner.' }); return; }
+    const out = revokeCapabilityToken(String(req.body?.token || ''));
+    audit(identity.id, identity.role, 'security:revoke-capability', out.ok ? 'allowed' : 'failed', out.reason);
+    res.status(out.ok ? 200 : 400).json({ ok: out.ok, reason: out.reason });
   });
 
   return r;

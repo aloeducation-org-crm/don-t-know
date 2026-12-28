@@ -32,3 +32,26 @@ New live evidence (sandbox, token mode, NODE_EXTRA_CA_CERTS for sandbox TLS only
 - Tests: 21 + 16 + 36 gap checks all passing; tsc/build clean.
 
 Acceptance movement: chat routing/streaming, semantic-memory path, async queue, coding workspace, voice proxies, Spotify/HA call paths, POI, power check, incidents, security-events move PARTIAL → implemented-with-honest-runtime-gating (pending Server A binaries/credentials for full PASS). No previously-PASS item regressed. BLOCKED items unchanged (Server B drill, companion builds, production deploy, Spotify consent, HA config).
+
+## Addendum — Post-b44c052 Production Gap Closure (2026-12-28)
+
+Starting commit `b44c052` → this commit (see git log). Baseline re-verified first: 73 checks PASS, tsc clean, build PASS, tree clean. Final verification: **136 checks PASS** (21 security + 16 integration + 36 gaps + 63 production), tsc clean, build PASS, lint = tsc (PASS).
+
+Moved to PASS (implemented + tested):
+- Capability-token hardening: jti, single-use consumption, owner revocation, replay/expiry/tamper/scope regression (unit). Production auth guard refuses dev-open in production (live FATAL-exit proof).
+- Spotify OAuth flow (state/CSRF, server-side 0600 token store, refresh, revoke, no token leakage in any API response) — verified end-to-end against stub accounts; real consent pending owner.
+- Home Assistant verified actions (pre/post state proof, unverified-target refusal, disruptive approval + single-use execution) — verified against stub HA; real instance pending credentials.
+- Customer-chat adversarial battery (7/7 hostile refused incl. Bengali, session-id forgery/traversal rejected, cross-session isolation, refusals in shared audit chain — unit + live HTTP).
+- Coding-workspace symlink-escape guard, failed-clone cleanup, owner workspace delete (unit + live guest-401).
+- Auto-heal verified remediation (resolves only on active service) + journal evidence (unit + live endpoint).
+- Ollama client contract incl. SSE streaming + embeddings parsing (stub). Restic API incl. isolated-restore integrity logic (config-honesty unit; drill gated). Podman sandbox spec + fail-closed mode (unit).
+
+PARTIAL (implementation complete; acceptance needs Server A binaries/credentials):
+- Ollama real model generation/embeddings; restic drill (sandbox egress blocks binary fetch — exact commands recorded); Podman real container run; faster-whisper model transcription (engine 1.2.1 import verified via PyPI; HF model download blocked by sandbox egress); Piper synthesis (binary host blocked); Spotify real connection; HA real instance; npm audit 5 vulns (breaking-fix deferral with plan).
+
+BLOCKED (unchanged, by design/infrastructure):
+- Server A audit values + production deployment (owner approval required; plan + rollback documented; NOT deployed).
+- Server B audit/failover drill (owner approval + hardware access required; NOT claimed).
+- Windows/Android companions (no source tree/SDK/device in repo or sandbox; backend pairing APIs exist — native acceptance BLOCKED, not faked).
+
+Honesty notes: stub servers were used ONLY for client-contract verification and are labeled as such; no stub result is presented as a real model/account/device result. Lexical memory fallback remains labeled non-semantic. No production push/deploy/failover was performed.

@@ -7,10 +7,18 @@ import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import { createZaraCapabilitiesRouter, getMemoryContextSummary } from './server/zaraCapabilities.ts';
 import { createBrahmaRouter } from './server/brahma/router.ts';
+import { productionAuthGuard } from './server/brahma/securityGateway.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 const isProd = process.env.NODE_ENV === 'production';
+
+// Production must never run dev-open: refuse to start without BRAHMA_OWNER_TOKEN.
+const prodGuard = productionAuthGuard();
+if (!prodGuard.ok) {
+  console.error(`[ALO AI Server] FATAL: ${prodGuard.error}`);
+  process.exit(1);
+}
 
 // ---------- Gemini API Clients (Server-Side Only) ----------
 function getGeminiClient(): GoogleGenAI | null {
