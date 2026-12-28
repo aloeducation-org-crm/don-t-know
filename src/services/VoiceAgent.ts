@@ -1,26 +1,84 @@
 export type VoiceStatus = 'idle' | 'listening' | 'executing' | 'speaking' | 'unsupported';
+export type VoiceLang = 'bn-BD' | 'en-US';
 
 export interface VoiceAgentCallbacks {
   onStatusChange: (status: VoiceStatus) => void;
+  onLangChange?: (lang: VoiceLang) => void;
   onTranscript: (text: string, isFinal: boolean) => void;
   onError: (message: string) => void;
 }
 
+/** Detects whether text contains Bengali Unicode characters. */
+export function isBanglaText(text: string): boolean {
+  return /[\u0980-\u09FF]/.test(text);
+}
+
+function normalizeForDedup(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Detects whether a recognized mic phrase is actually echo of ALO AI's own TTS reply. */
+function looksLikeSelfEcho(heard: string, spoken: string): boolean {
+  const h = normalizeForDedup(heard);
+  const s = normalizeForDedup(spoken);
+  if (!h || !s || h.length < 4) return false;
+  if (s.includes(h) && h.length >= 6) return true;
+
+  const hWords = h.split(' ').filter((w) => w.length >= 2);
+  if (hWords.length < 2) return false;
+  const sSet = new Set(s.split(' '));
+  let overlap = 0;
+  for (const w of hWords) {
+    if (sSet.has(w)) overlap++;
+  }
+  return overlap / hWords.length >= 0.65;
+}
+
 /**
- * Real-time conversational Web Speech API wrapper (SpeechRecognition + speechSynthesis).
- * Works live in Chrome/Edge/Android XR with zero external API keys and degrades gracefully
- * on unsupported browsers so typed command parity always remains available.
+ * Echo-safe, deduplicated bilingual (Bangla + English) Web Speech API agent.
+ * Fixes the classic continuous-mode repeat/echo loop via:
+ *  - Hard recognition.abort() before TTS speaks (kills async mic tail immediately)
+ *  - 1100ms post-TTS acoustic cooldown window before listening resumes
+ *  - Strict resultIndex + normalized text deduplication
+ *  - Self-echo overlap detector discarding transcripts matching the last spoken reply
  */
 export class VoiceAgent {
   private recognition: SpeechRecognition | null = null;
   private status: VoiceStatus = 'idle';
+  private lang: VoiceLang = 'bn-BD';
   private listeningDesired = false;
   private speakEnabled = true;
   private supported = false;
+  private isSpeaking = false;
+  private isExecuting = false;
+  private suppressUntil = 0;
+  private restartTimer: number | null = null;
+  private lastSpokenText = '';
+  private lastFinalNorm = '';
+  private lastFinalAt = 0;
+  private processedResults = new Set<string>();
+  private cachedVoices: SpeechSynthesisVoice[] = [];
+  private activeAudio: HTMLAudioElement | null = null;
   private readonly callbacks: VoiceAgentCallbacks;
 
-  constructor(callbacks: VoiceAgentCallbacks) {
+  private readonly handleVoicesChanged = () => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      this.cachedVoices = window.speechSynthesis.getVoices();
+    }
+  };
+
+  constructor(callbacks: VoiceAgentCallbacks, initialLang: VoiceLang = 'bn-BD') {
     this.callbacks = callbacks;
+    this.lang = initialLang;
+
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      this.cachedVoices = window.speechSynthesis.getVoices();
+      window.speechSynthesis.addEventListener?.('voiceschanged', this.handleVoicesChanged);
+    }
 
     const win = window as unknown as {
       SpeechRecognition?: new () => SpeechRecognition;
@@ -31,63 +89,97 @@ export class VoiceAgent {
     if (RecCtor) {
       this.supported = true;
       const rec = new RecCtor();
-      rec.continuous = false;
+      rec.continuous = true;
       rec.interimResults = true;
-      rec.lang = 'en-US';
+      rec.lang = this.lang;
       rec.maxAlternatives = 1;
 
       rec.onstart = () => {
-        this.setStatus('listening');
+        this.processedResults.clear();
+        if (!this.isSpeaking && !this.isExecuting) {
+          this.setStatus('listening');
+        }
       };
 
       rec.onresult = (event: SpeechRecognitionEvent) => {
+        // Hard echo guard: ignore anything picked up while speaking, working, or during cooldown
+        if (this.isSpeaking || this.isExecuting || Date.now() < this.suppressUntil) {
+          return;
+        }
+
         let interim = '';
         let finalText = '';
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const res = event.results[i];
           const chunk = res[0]?.transcript ?? '';
           if (res.isFinal) {
-            finalText += chunk;
+            const key = `${i}:${normalizeForDedup(chunk)}`;
+            if (!this.processedResults.has(key)) {
+              this.processedResults.add(key);
+              finalText += `${chunk} `;
+            }
           } else {
             interim += chunk;
           }
         }
-        if (interim.trim()) {
-          this.callbacks.onTranscript(interim.trim(), false);
+
+        const cleanInterim = interim.trim();
+        if (cleanInterim && !looksLikeSelfEcho(cleanInterim, this.lastSpokenText)) {
+          this.callbacks.onTranscript(cleanInterim, false);
         }
-        if (finalText.trim()) {
-          this.callbacks.onTranscript(finalText.trim(), true);
+
+        const cleanFinal = finalText.trim();
+        if (!cleanFinal) return;
+
+        // Drop speaker echo matching what ALO AI just spoke
+        if (looksLikeSelfEcho(cleanFinal, this.lastSpokenText)) {
+          return;
         }
+
+        // Drop duplicate recognition fires within 4 seconds
+        const norm = normalizeForDedup(cleanFinal);
+        const now = Date.now();
+        if (!norm || (norm === this.lastFinalNorm && now - this.lastFinalAt < 4000)) {
+          return;
+        }
+        this.lastFinalNorm = norm;
+        this.lastFinalAt = now;
+
+        this.callbacks.onTranscript(cleanFinal, true);
       };
 
       rec.onerror = (event: SpeechRecognitionErrorEvent) => {
         if (event.error === 'no-speech' || event.error === 'aborted') {
-          this.setStatus('idle');
+          if (this.listeningDesired && !this.isSpeaking && !this.isExecuting) {
+            this.scheduleRestart(Math.max(450, this.suppressUntil - Date.now()));
+          } else if (!this.listeningDesired && !this.isSpeaking) {
+            this.setStatus('idle');
+          }
           return;
         }
-        this.listeningDesired = false;
-        this.setStatus('idle');
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          this.callbacks.onError('Microphone access denied — allow mic permission or type commands below.');
-        } else {
-          this.callbacks.onError(`Voice input error: ${event.error}`);
+          this.listeningDesired = false;
+          this.setStatus('idle');
+          this.callbacks.onError(
+            this.lang === 'bn-BD'
+              ? 'মাইক্রোফোনের অনুমতি দিন, অথবা নিচে লিখে পাঠান।'
+              : 'Allow microphone permission to talk hands-free, or type below.',
+          );
+          return;
         }
+        if (event.error === 'network') {
+          if (this.listeningDesired && !this.isSpeaking && !this.isExecuting) {
+            this.scheduleRestart(1200);
+          }
+          return;
+        }
+        this.callbacks.onError(`Voice error: ${event.error}`);
       };
 
       rec.onend = () => {
-        if (this.listeningDesired && this.status !== 'speaking') {
-          // Restart briefly for natural hands-free conversational flow
-          window.setTimeout(() => {
-            if (this.listeningDesired && this.recognition) {
-              try {
-                this.recognition.start();
-              } catch {
-                this.listeningDesired = false;
-                this.setStatus('idle');
-              }
-            }
-          }, 220);
-        } else if (this.status === 'listening') {
+        if (this.listeningDesired && !this.isSpeaking && !this.isExecuting) {
+          this.scheduleRestart(Math.max(450, this.suppressUntil - Date.now()));
+        } else if (!this.listeningDesired && !this.isSpeaking && !this.isExecuting) {
           this.setStatus('idle');
         }
       };
@@ -97,6 +189,58 @@ export class VoiceAgent {
       this.supported = false;
       this.status = 'unsupported';
     }
+  }
+
+  private clearRestartTimer(): void {
+    if (this.restartTimer !== null) {
+      window.clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+  }
+
+  private abortRecognitionSilently(): void {
+    this.clearRestartTimer();
+    try {
+      this.recognition?.abort();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private scheduleRestart(delayMs: number): void {
+    this.clearRestartTimer();
+    const wait = Math.max(250, delayMs);
+    this.restartTimer = window.setTimeout(() => {
+      this.restartTimer = null;
+      if (!this.listeningDesired || !this.recognition || this.isSpeaking || this.isExecuting) return;
+      try {
+        this.processedResults.clear();
+        this.recognition.lang = this.lang;
+        this.recognition.start();
+      } catch {
+        // Already running or transitioning
+      }
+    }, wait);
+  }
+
+  public getLang(): VoiceLang {
+    return this.lang;
+  }
+
+  public setLang(next: VoiceLang): void {
+    if (this.lang === next) return;
+    this.lang = next;
+    this.callbacks.onLangChange?.(next);
+    if (this.recognition && this.listeningDesired && !this.isSpeaking && !this.isExecuting) {
+      this.abortRecognitionSilently();
+      this.scheduleRestart(350);
+    }
+  }
+
+  public toggleLang(): VoiceLang {
+    const next: VoiceLang = this.lang === 'bn-BD' ? 'en-US' : 'bn-BD';
+    this.setLang(next);
+    return next;
   }
 
   public isSupported(): boolean {
@@ -115,6 +259,7 @@ export class VoiceAgent {
     this.speakEnabled = enabled;
     if (!enabled && typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
+      this.isSpeaking = false;
     }
   }
 
@@ -125,26 +270,49 @@ export class VoiceAgent {
   public setStatus(next: VoiceStatus): void {
     if (this.status === next) return;
     this.status = next;
+    this.isExecuting = next === 'executing';
+    if (next === 'executing') {
+      // Pause mic while AI backend thinks so background noise cannot queue duplicate calls
+      this.abortRecognitionSilently();
+    }
     this.callbacks.onStatusChange(next);
+  }
+
+  /** Resumes hands-free listening cleanly after a non-spoken command completes. */
+  public resumeListeningAfterTask(): void {
+    this.isExecuting = false;
+    if (this.listeningDesired && !this.isSpeaking) {
+      this.suppressUntil = Date.now() + 450;
+      this.setStatus('listening');
+      this.scheduleRestart(500);
+    } else if (!this.isSpeaking) {
+      this.setStatus('idle');
+    }
   }
 
   public startListening(): boolean {
     if (!this.supported || !this.recognition) {
       this.callbacks.onError(
-        'Live Web Speech API is unavailable in this browser — type any command in the chat bar instead.',
+        this.lang === 'bn-BD'
+          ? 'এই ব্রাউজারে লাইভ ভয়েস নেই — Chrome/Edge ব্যবহার করুন বা নিচে লিখুন।'
+          : 'Live Web Speech API is unavailable here — use Chrome/Edge or type below.',
       );
       return false;
     }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
+    this.isSpeaking = false;
+    this.isExecuting = false;
+    this.suppressUntil = 0;
     this.listeningDesired = true;
+    this.processedResults.clear();
     try {
+      this.recognition.lang = this.lang;
       this.recognition.start();
       this.setStatus('listening');
       return true;
     } catch {
-      // Recognition may already be starting/running
       this.setStatus('listening');
       return true;
     }
@@ -152,12 +320,9 @@ export class VoiceAgent {
 
   public stopListening(): void {
     this.listeningDesired = false;
-    try {
-      this.recognition?.stop();
-    } catch {
-      /* ignore stop errors */
-    }
-    if (this.status === 'listening') {
+    this.isExecuting = false;
+    this.abortRecognitionSilently();
+    if (!this.isSpeaking && this.status !== 'unsupported') {
       this.setStatus('idle');
     }
   }
@@ -170,60 +335,162 @@ export class VoiceAgent {
     return this.startListening();
   }
 
-  /** Speaks a concise reply aloud via Web Speech Synthesis without echoing into the mic. */
-  public speak(text: string): void {
-    if (!this.speakEnabled || typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      return;
-    }
-    const clean = text.replace(/[*`#]/g, '').trim();
-    if (!clean) return;
-
-    const wasListening = this.listeningDesired;
-    if (wasListening) {
+  private stopActiveAudio(): void {
+    if (this.activeAudio) {
       try {
-        this.recognition?.stop();
+        this.activeAudio.pause();
+        this.activeAudio.src = '';
       } catch {
         /* ignore */
       }
+      this.activeAudio = null;
     }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  }
 
+  private pickVoice(wantBangla: boolean): SpeechSynthesisVoice | null {
+    const voices = this.cachedVoices.length
+      ? this.cachedVoices
+      : typeof window !== 'undefined' && 'speechSynthesis' in window
+        ? window.speechSynthesis.getVoices()
+        : [];
+    if (voices.length === 0) return null;
+
+    const isMaleHint = (name: string) =>
+      /\b(bashkar|pradeep|male|man|rishi|david|mark|alex|daniel|fred|tom)\b/i.test(name);
+    const isFemaleHint = (name: string) =>
+      /\b(nabanita|tanisha|kalpana|aditi|heera|female|woman|zira|aria|samantha|victoria|karen|sara|zara|google বাংলা)\b/i.test(name);
+
+    if (wantBangla) {
+      const bnBd = voices.filter((v) => v.lang.toLowerCase().startsWith('bn-bd'));
+      const bnAny = voices.filter((v) => v.lang.toLowerCase().startsWith('bn'));
+      return (
+        bnBd.find((v) => isFemaleHint(v.name) && !isMaleHint(v.name)) ||
+        bnBd.find((v) => !isMaleHint(v.name)) ||
+        bnAny.find((v) => isFemaleHint(v.name) && !isMaleHint(v.name)) ||
+        bnAny.find((v) => !isMaleHint(v.name)) ||
+        bnBd[0] ||
+        bnAny[0] ||
+        null
+      );
+    }
+    return (
+      voices.find((v) => v.lang.toLowerCase().startsWith('en-in') && isFemaleHint(v.name)) ||
+      voices.find((v) => v.lang.toLowerCase().startsWith('en-us') && isFemaleHint(v.name)) ||
+      voices.find((v) => v.lang.toLowerCase().startsWith('en') && !isMaleHint(v.name)) ||
+      voices.find((v) => v.lang.toLowerCase().startsWith('en')) ||
+      null
+    );
+  }
+
+  private speakBrowserFallback(spoken: string, wantBangla: boolean, finishSpeaking: () => void): void {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      finishSpeaking();
+      return;
+    }
     window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(clean.slice(0, 260));
-    utter.rate = 1.06;
-    utter.pitch = 1.0;
-
+    const utter = new SpeechSynthesisUtterance(spoken);
+    utter.lang = wantBangla ? 'bn-BD' : 'en-US';
+    const matchedVoice = this.pickVoice(wantBangla);
+    if (matchedVoice) utter.voice = matchedVoice;
+    utter.rate = wantBangla ? 0.98 : 1.02;
+    utter.pitch = 1.08;
     utter.onstart = () => {
+      this.isSpeaking = true;
       this.setStatus('speaking');
     };
-    utter.onend = () => {
-      if (wasListening && this.listeningDesired && this.recognition) {
-        try {
-          this.recognition.start();
-          this.setStatus('listening');
-          return;
-        } catch {
-          /* fall through */
-        }
+    utter.onend = finishSpeaking;
+    utter.onerror = finishSpeaking;
+    window.speechSynthesis.speak(utter);
+  }
+
+  /**
+   * Speaks as Zara (warm South Asian Bangladeshi female voice) using server-side
+   * gemini-3.8-flash-lite-tts (Kore) first, with graceful fallback to browser bn-BD female TTS.
+   * Hard-aborts mic input + enforces 1100ms post-speech cooldown to prevent self-echo loops.
+   */
+  public speak(text: string): void {
+    this.isExecuting = false;
+    const clean = text.replace(/[*`#]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!clean) {
+      this.resumeListeningAfterTask();
+      return;
+    }
+
+    if (!this.speakEnabled) {
+      this.resumeListeningAfterTask();
+      return;
+    }
+
+    const wantBangla = isBanglaText(clean);
+    const spoken = clean.slice(0, 240);
+    this.lastSpokenText = spoken;
+    this.isSpeaking = true;
+    this.abortRecognitionSilently();
+    this.stopActiveAudio();
+    this.setStatus('speaking');
+
+    const finishSpeaking = () => {
+      this.activeAudio = null;
+      this.isSpeaking = false;
+      this.suppressUntil = Date.now() + 1100;
+      if (this.listeningDesired) {
+        this.setStatus('listening');
+        this.scheduleRestart(1150);
+      } else {
+        this.setStatus('idle');
       }
-      this.setStatus('idle');
-    };
-    utter.onerror = () => {
-      this.setStatus('idle');
     };
 
-    window.speechSynthesis.speak(utter);
+    // Try real South Asian female voice from /api/tts (timeout safely to browser fallback)
+    const controller = new AbortController();
+    const abortTimer = window.setTimeout(() => controller.abort(), 9000);
+    fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: spoken,
+        lang: wantBangla ? 'bn-BD' : 'en-US',
+      }),
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        window.clearTimeout(abortTimer);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = (await res.json()) as { audioBase64?: string; mimeType?: string };
+        if (!data.audioBase64) throw new Error('Missing audio data');
+        if (!this.speakEnabled) {
+          finishSpeaking();
+          return;
+        }
+        const mime = data.mimeType || 'audio/wav';
+        const audio = new Audio(`data:${mime};base64,${data.audioBase64}`);
+        this.activeAudio = audio;
+        audio.onended = finishSpeaking;
+        audio.onerror = () => this.speakBrowserFallback(spoken, wantBangla, finishSpeaking);
+        await audio.play();
+      })
+      .catch(() => {
+        window.clearTimeout(abortTimer);
+        if (!this.speakEnabled) {
+          finishSpeaking();
+          return;
+        }
+        this.speakBrowserFallback(spoken, wantBangla, finishSpeaking);
+      });
   }
 
   public dispose(): void {
     this.listeningDesired = false;
-    try {
-      this.recognition?.abort();
-    } catch {
-      /* ignore */
+    this.isSpeaking = false;
+    this.isExecuting = false;
+    this.abortRecognitionSilently();
+    this.stopActiveAudio();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.removeEventListener?.('voiceschanged', this.handleVoicesChanged);
     }
     this.recognition = null;
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
   }
 }

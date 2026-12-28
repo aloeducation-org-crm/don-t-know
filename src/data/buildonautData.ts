@@ -1,5 +1,7 @@
 import { EXTENDED_REPOS, EXTENDED_SKILLS } from './extendedCatalog.ts';
 import { UBUNTU_SOURCE_REPOS } from './ubuntuEvoData.ts';
+import { SUBMITTED_KNOWLEDGE_SECURITY_REPOS } from './knowledgeAndTeamsData.ts';
+import { WEEKLY_TOP20_REPOS, WEEKLY_TOP20_SKILLS } from './weeklyTop20Data.ts';
 
 export type CategoryId =
   | 'all'
@@ -16,7 +18,7 @@ export type StationId =
   | 'lab-games-pad'
   | 'skills-oss-hub';
 
-export type DirectoryTab = 'ubuntu' | 'videos' | 'skills' | 'repos' | 'links';
+export type DirectoryTab = 'hub' | 'ubuntu' | 'weekly' | 'videos' | 'skills' | 'repos' | 'links';
 
 export type RepoDomain =
   | 'Buildonaut'
@@ -515,7 +517,7 @@ export const BUILDONAUT_PROJECTS: BuildonautProject[] = [
 ];
 
 /** All AI Agent Skill repositories (user-submitted + curated free GitHub collections). */
-export const OPEN_SOURCE_SKILLS: OpenSourceEntry[] = [
+const BASE_OPEN_SOURCE_SKILLS: OpenSourceEntry[] = [
   {
     id: 'skill-google-skills',
     name: 'Google Agent Skills',
@@ -783,7 +785,10 @@ export const OPEN_SOURCE_SKILLS: OpenSourceEntry[] = [
     tags: ['CLI', 'Manager', 'Sync', 'Zero-Dep'],
   },
   ...EXTENDED_SKILLS,
+  ...WEEKLY_TOP20_SKILLS,
 ];
+
+export const OPEN_SOURCE_SKILLS: OpenSourceEntry[] = dedupeByUrl(BASE_OPEN_SOURCE_SKILLS);
 
 /** Deduplicates OpenSourceEntry items by normalized URL while keeping insertion order. */
 function dedupeByUrl(items: OpenSourceEntry[]): OpenSourceEntry[] {
@@ -1306,12 +1311,69 @@ const BASE_OPEN_SOURCE_REPOS: OpenSourceEntry[] = [
     ],
     tags: ['Kokoro', 'Whisper', 'Offline', 'MCP'],
   },
+  {
+    id: 'repo-anubhav-jarvis',
+    name: 'Jarvis AI Assistant (Anubhav Chaturvedi)',
+    slug: 'AnubhavChaturvedi-GitHub/jarvis-ai-assistant',
+    url: 'https://github.com/AnubhavChaturvedi-GitHub',
+    cloneUrl: 'https://github.com/AnubhavChaturvedi-GitHub/jarvis-ai-assistant.git',
+    kind: 'repo',
+    domain: 'Voice & Audio',
+    source: 'Submitted',
+    license: 'Open Source',
+    description:
+      'Python voice-controlled J.A.R.V.I.S. assistant reference: conversational co-brain memory, desktop & WhatsApp automation, live web search, image generation, and computer vision.',
+    highlights: [
+      'Intent router (jarvis.py) + conversational co-brain memory',
+      'Live web search, vision camera & WhatsApp automation',
+      'Voice STT/TTS loop inspiring Zara command routing',
+    ],
+    tags: ['Jarvis', 'Voice', 'Vision', 'Automation'],
+  },
+  {
+    id: 'repo-erictechpro-hub',
+    name: 'EricTechPro Agent Loops (super-board, loop-maker, jarvis)',
+    slug: 'EricTechPro?tab=repositories',
+    url: 'https://github.com/EricTechPro?tab=repositories',
+    kind: 'repo',
+    domain: 'AI Agents & Swarms',
+    source: 'Submitted',
+    license: 'Open Source',
+    description:
+      'Autonomous build→QA→review agent loops (super-board, loop-maker), screen-aware voice Jarvis, playwright-qa-cli, and modular startup-claude-skills workflows.',
+    highlights: [
+      'super-board autonomous build → QA → review loop',
+      'loop-maker verifier + state file + HITL gate scaffolder',
+      'playwright-qa-cli & screen-aware Jarvis workflows',
+    ],
+    tags: ['Agent Loops', 'QA', 'Jarvis', 'Skills'],
+  },
+  {
+    id: 'repo-topic-agent-ide',
+    name: 'GitHub Topic: Agent IDE (OpenCode, Nimbalyst, iCode)',
+    slug: 'topics/agent-ide',
+    url: 'https://github.com/topics/agent-ide',
+    kind: 'repo',
+    domain: 'Coding Agents',
+    source: 'Submitted',
+    license: 'Open Source',
+    description:
+      'Open-source agentic coding IDE ecosystem featuring OpenCode, Nimbalyst (clodex-ide), iCode Workbench parallel Git worktrees, and standardized mcp.json servers.',
+    highlights: [
+      'Parallel coding agent fleets isolated by Git worktrees',
+      'Local-first SQLite state & multi-model BYOK routing',
+      'Standardized MCP (mcp.json) tool integration',
+    ],
+    tags: ['Agent IDE', 'MCP', 'Worktrees', 'BYOK'],
+  },
 ];
 
 export const OPEN_SOURCE_REPOS: OpenSourceEntry[] = dedupeByUrl([
   ...BASE_OPEN_SOURCE_REPOS,
   ...EXTENDED_REPOS,
   ...UBUNTU_SOURCE_REPOS,
+  ...SUBMITTED_KNOWLEDGE_SECURITY_REPOS,
+  ...WEEKLY_TOP20_REPOS,
 ]);
 
 export const ALL_BUILDONAUT_LINKS: BuildonautLinkItem[] = [

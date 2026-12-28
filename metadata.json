@@ -2,5 +2,5 @@
   "name": "Buildonaut Hangar XR",
   "description": "An interactive WebXR command center combining every verified Buildonaut (@Buildonaut-AI) video, ALO AI modules, browser agents, and community links into one unified 3D spatial hangar with teleportation workstations and spatial audio.",
   "requestFramePermissions": ["microphone"],
-  "majorCapabilities": []
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

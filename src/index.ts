@@ -15,6 +15,10 @@ import {
   WORKSTATION_PLATFORMS,
   buildCombinedSummaryMarkdown,
 } from './data/buildonautData.ts';
+import {
+  detectProjectFromVoice,
+  looksLikeProjectWork,
+} from './data/projectIsolationData.ts';
 import { HangarAudio } from './procedural/audio.ts';
 import { createProceduralTextures, ProceduralTextureSet } from './procedural/textures.ts';
 import { AloCore } from './scene/AloCore.ts';
@@ -24,7 +28,29 @@ import { HandPinchTracker } from './scene/HandPinchTracker.ts';
 import { ProjectPod } from './scene/ProjectPod.ts';
 import { TeleportPointer } from './scene/TeleportPointer.ts';
 import { WorkstationPlatform } from './scene/WorkstationPlatform.ts';
-import { VoiceAgent } from './services/VoiceAgent.ts';
+import {
+  askLiveAssistant,
+  invokeMcpNamespace,
+} from './services/AssistantClient.ts';
+import {
+  addTask,
+  analyzeMediaOrFile,
+  buildHardwareWorkflow,
+  captureScreenFrame,
+  dispatchAllProjects,
+  fetchMemories,
+  fetchModels,
+  fetchTasks,
+  forgeSkill,
+  generateAutomationPlan,
+  inspectWebsite,
+  queueAndroidCommand,
+  readUploadedFile,
+  runSelfHeal,
+  saveMemory,
+} from './services/ZaraCapabilitiesClient.ts';
+import { TelemetryService } from './services/TelemetryService.ts';
+import { VoiceAgent, isBanglaText } from './services/VoiceAgent.ts';
 import { SpatialConsole } from './ui/SpatialConsole.ts';
 import { HudOverlay } from './ui/HudOverlay.ts';
 
@@ -57,6 +83,7 @@ class AloHangarScene extends xb.Script {
   private handPinch!: HandPinchTracker;
   private chatPanel!: FloatingChatPanel;
   private voiceAgent!: VoiceAgent;
+  private telemetry = new TelemetryService();
   private spatialConsole!: SpatialConsole;
   private hud!: HudOverlay;
 
@@ -82,7 +109,12 @@ class AloHangarScene extends xb.Script {
   private targetOrbitAngle = 0;
   private elapsed = 0;
   private lastTime = 0;
+  private smoothFps = 60;
+  private smoothFrameMs = 16.6;
+  private telemetrySyncAccum = 0;
+  private stationEnergyMap: Record<string, number> = {};
   private isARSession = false;
+  private hasIntroducedZara = false;
 
   // Smooth world-rig teleportation targets (keeps headset tracking & simulator controls unbroken)
   private targetWorldYaw = 0;
@@ -93,6 +125,16 @@ class AloHangarScene extends xb.Script {
     this.core.getWorldCorePos(_audioPos);
     this.audio.playHangarActivate(_audioPos);
     this.audio.startAmbient();
+    // Auto-activate hands-free continuous voice after the browser's required single gesture
+    if (this.voiceAgent.isSupported() && !this.voiceAgent.isListening()) {
+      this.voiceAgent.startListening();
+      const bn = this.voiceAgent.getLang() === 'bn-BD';
+      this.hud.showToast(
+        bn
+          ? 'লাইভ ভয়েস চালু! এখন বাংলা বা ইংরেজিতে বলুন।'
+          : 'Live voice active! Speak naturally in Bangla or English.',
+      );
+    }
   };
 
   private readonly handleKeyDown = (e: KeyboardEvent) => {
@@ -134,6 +176,10 @@ class AloHangarScene extends xb.Script {
       case 'e':
         this.audio.playMenuClick();
         this.hud.toggleDirectory('ubuntu');
+        break;
+      case 'w':
+        this.audio.playMenuClick();
+        this.hud.toggleDirectory('weekly');
         break;
       case 'v':
         this.audio.playMenuClick();
@@ -311,15 +357,16 @@ class AloHangarScene extends xb.Script {
         this.audio.playMenuClick(_audioPos);
       },
     });
+    // Hide bulky flanking 3D consoles by default for a calm, clutter-free voice-first hangar
+    this.spatialConsole.detailCard.visible = false;
+    this.spatialConsole.directoryCard.visible = false;
     this.add(this.spatialConsole.detailCard);
     this.add(this.spatialConsole.directoryCard);
 
     // Floating 3D real-time AI assistant chat dialogue panel inside the hangar
     this.chatPanel = new FloatingChatPanel({
       onToggleMic: () => this.toggleVoiceMic(),
-      onPulseCore: () => this.triggerCorePulse(),
-      onNextPad: () => this.cycleWorkstation(),
-      onToggleSpeak: () => this.toggleVoiceSpeak(),
+      onToggleLang: () => this.toggleVoiceLang(),
       onMenuClick: () => {
         this.core.getWorldCorePos(_audioPos);
         this.audio.playMenuClick(_audioPos);
@@ -327,11 +374,15 @@ class AloHangarScene extends xb.Script {
     });
     this.add(this.chatPanel.card);
 
-    // Real-time conversational Web Speech API voice command interface
+    // Continuous hands-free bilingual (Bangla + English) Web Speech API voice agent
     this.voiceAgent = new VoiceAgent({
       onStatusChange: (status) => {
         this.chatPanel.setVoiceStatus(status);
         this.hud.setVoiceStatus(status);
+      },
+      onLangChange: (lang) => {
+        this.chatPanel.setLang(lang);
+        this.hud.setVoiceLang(lang);
       },
       onTranscript: (text, isFinal) => {
         if (!isFinal) {
@@ -345,9 +396,9 @@ class AloHangarScene extends xb.Script {
         this.hud.showToast(msg);
         this.chatPanel.streamMessage(msg);
       },
-    });
+    }, 'bn-BD');
 
-    // Compact 2D bottom dock & Full Combined Directory modal
+    // Minimal clean bottom Voice Bar + discreet Menu modal for full directory
     this.hud = new HudOverlay({
       onPrev: () => this.stepProject(-1),
       onNext: () => this.stepProject(1),
@@ -368,10 +419,15 @@ class AloHangarScene extends xb.Script {
         return mode;
       },
       onToggleMic: () => this.toggleVoiceMic(),
+      onToggleLang: () => this.toggleVoiceLang(),
       onSubmitCommand: (text) => this.handleAssistantCommand(text),
       onToggleSpeak: () => this.toggleVoiceSpeak(),
       onMenuClick: () => this.audio.playMenuClick(),
-    });
+      onScreenCapture: () => void this.handleScreenAnalysis(),
+      onFileUpload: (file) => void this.handleFileAnalysis(file),
+    }, this.telemetry);
+    this.chatPanel.setLang(this.voiceAgent.getLang());
+    this.hud.setVoiceLang(this.voiceAgent.getLang());
     this.hud.setVoiceStatus(this.voiceAgent.getStatus());
     this.chatPanel.setVoiceStatus(this.voiceAgent.getStatus());
     this.hud.setSpeakEnabled(this.voiceAgent.isSpeakEnabled());
@@ -585,8 +641,18 @@ class AloHangarScene extends xb.Script {
   private toggleVoiceMic(): void {
     const started = this.voiceAgent.toggleListening();
     if (started) {
-      this.hud.showToast('Listening for voice command... (press V or Stop Mic to pause)');
+      const bn = this.voiceAgent.getLang() === 'bn-BD';
+      this.hud.showToast(
+        bn ? 'শুনছি... এখন স্বাভাবিকভাবে কথা বলুন।' : 'Listening continuously — speak naturally.',
+      );
     }
+  }
+
+  private toggleVoiceLang(): void {
+    const next = this.voiceAgent.toggleLang();
+    const msg = next === 'bn-BD' ? 'বাংলা ভয়েস মোড চালু।' : 'English voice mode enabled.';
+    this.hud.showToast(msg);
+    this.chatPanel.streamMessage(msg);
   }
 
   private toggleVoiceSpeak(): void {
@@ -597,36 +663,185 @@ class AloHangarScene extends xb.Script {
     this.hud.showToast(next ? 'Spoken replies enabled' : 'Spoken replies muted');
   }
 
+  private async handleScreenAnalysis(prompt?: string): Promise<void> {
+    const bn = this.voiceAgent.getLang() === 'bn-BD';
+    this.voiceAgent.setStatus('executing');
+    const frame = await captureScreenFrame();
+    if (!frame) {
+      const msg = bn
+        ? 'স্ক্রিন শেয়ার বাতিল করা হয়েছে বা ব্রাউজার সাপোর্ট করছে না।'
+        : 'Screen capture was cancelled or is not supported in this browser.';
+      this.hud.showToast(msg);
+      this.voiceAgent.setStatus(this.voiceAgent.isListening() ? 'listening' : 'idle');
+      return;
+    }
+    this.hud.showAssistantCard({
+      label: bn ? 'জারা · স্ক্রিন দেখছি...' : 'Zara · Analyzing Screen...',
+      answer: bn ? 'ক্যাপচার করা স্ক্রিন বিশ্লেষণ করা হচ্ছে...' : 'Analyzing captured screen with Gemini Vision...',
+    });
+    const res = await analyzeMediaOrFile({
+      prompt: prompt || (bn ? 'এই স্ক্রিনে কী দেখা যাচ্ছে এবং কোনো সমস্যা থাকলে সমাধান বলো।' : 'Describe what is on this screen and highlight any errors or next steps.'),
+      lang: this.voiceAgent.getLang(),
+      imageBase64: frame.base64,
+      mimeType: frame.mimeType,
+      fileName: 'screen-capture.jpg',
+    });
+    if (res.ok && res.answer) {
+      this.hud.showAssistantCard({ label: 'Zara · Screen Intelligence', answer: res.answer });
+      this.chatPanel.streamMessage(res.spokenSummary || res.answer.slice(0, 180));
+      this.voiceAgent.speak(res.spokenSummary || res.answer.slice(0, 180));
+    } else {
+      this.hud.showAssistantCard({ label: 'Screen Vision Error', answer: res.error || 'Analysis failed.', isError: true });
+      this.voiceAgent.setStatus(this.voiceAgent.isListening() ? 'listening' : 'idle');
+    }
+  }
+
+  private async handleFileAnalysis(file: File): Promise<void> {
+    const bn = this.voiceAgent.getLang() === 'bn-BD';
+    this.voiceAgent.setStatus('executing');
+    this.hud.showAssistantCard({
+      label: `Zara · Reading ${file.name}`,
+      answer: bn ? 'ফাইলটি বিশ্লেষণ করা হচ্ছে...' : 'Analyzing uploaded file...',
+    });
+    const payload = await readUploadedFile(file);
+    const res = await analyzeMediaOrFile({
+      prompt: bn ? 'এই ফাইলটি সংক্ষেপে বুঝিয়ে বলো এবং কোনো সমস্যা বা উন্নতির সুযোগ থাকলে বলো।' : 'Summarize this file, spot any bugs or risks, and recommend next actions.',
+      lang: this.voiceAgent.getLang(),
+      ...payload,
+    });
+    if (res.ok && res.answer) {
+      this.hud.showAssistantCard({ label: `Zara · File: ${file.name}`, answer: res.answer });
+      this.chatPanel.streamMessage(res.spokenSummary || res.answer.slice(0, 180));
+      this.voiceAgent.speak(res.spokenSummary || res.answer.slice(0, 180));
+    } else {
+      this.hud.showAssistantCard({ label: 'File Analysis Error', answer: res.error || 'Analysis failed.', isError: true });
+      this.voiceAgent.setStatus(this.voiceAgent.isListening() ? 'listening' : 'idle');
+    }
+  }
+
   /**
-   * Natural-language command router for live Web Speech API & typed command bar.
-   * Supports English and common Bangla keywords for hands-free hangar navigation and search.
+   * Natural-language bilingual (Bangla + English) command router.
+   * Executes work automatically right after normal speech and replies in the matching language.
    */
   private handleAssistantCommand(rawText: string): void {
     const text = rawText.trim();
     if (!text) return;
 
+    const bn = isBanglaText(text) || this.voiceAgent.getLang() === 'bn-BD';
     this.chatPanel.pushUserMessage(text);
     this.voiceAgent.setStatus('executing');
     const q = text.toLowerCase();
 
     const finish = (reply: string, speakReply = true) => {
-      this.chatPanel.streamMessage(reply);
+      let finalReply = reply.trim();
+      if (!this.hasIntroducedZara) {
+        this.hasIntroducedZara = true;
+        const alreadyIntroduced =
+          finalReply.includes('জারা বলছি') || /zara,\s*alamin/i.test(finalReply);
+        if (!alreadyIntroduced) {
+          const intro = bn
+            ? 'আমি আলামিন অ্যাসিস্ট্যান্ট জারা বলছি। '
+            : "I am Zara, Alamin's assistant. ";
+          finalReply = `${intro}${finalReply}`;
+        }
+      }
+      this.chatPanel.streamMessage(finalReply);
       if (speakReply) {
-        this.voiceAgent.speak(reply);
+        this.voiceAgent.speak(finalReply);
       } else {
         this.voiceAgent.setStatus(this.voiceAgent.isListening() ? 'listening' : 'idle');
       }
     };
 
+    // 0. Language switching & friendly live greetings
+    if (q.includes('switch to english') || q.includes('english mode') || q.includes('ইংরেজি') || q.includes('ইংলিশ')) {
+      this.voiceAgent.setLang('en-US');
+      finish('English live voice mode active. Just speak normally and I will do the rest.');
+      return;
+    }
+    if (q.includes('switch to bangla') || q.includes('bangla mode') || q.includes('বাংলায়') || q === 'বাংলা') {
+      this.voiceAgent.setLang('bn-BD');
+      finish('বাংলা লাইভ ভয়েস চালু। আপনি স্বাভাবিকভাবে বলুন, আমি অটো কাজ করে দেব।');
+      return;
+    }
+    if (
+      q === 'hi' ||
+      q === 'hello' ||
+      q === 'hey' ||
+      q.includes('হ্যালো') ||
+      q.includes('হাই') ||
+      q.includes('কেমন আছো') ||
+      q.includes('কি অবস্থা') ||
+      q.includes('status')
+    ) {
+      finish(
+        bn
+          ? 'আমি প্রস্তুত। আপনি যা চান বাংলায় বা ইংরেজিতে বলুন — আমি অটোমেটিক কাজ করে দেব।'
+          : 'I am ready. Speak normally in Bangla or English and I will handle it automatically.',
+      );
+      return;
+    }
+    if (
+      q.includes('show console') ||
+      q.includes('show panels') ||
+      q.includes('প্যানেল দেখাও')
+    ) {
+      this.spatialConsole.detailCard.visible = true;
+      this.spatialConsole.directoryCard.visible = true;
+      finish(bn ? 'সাইড প্যানেলগুলো দেখানো হয়েছে।' : 'Side console panels shown.');
+      return;
+    }
+    if (
+      q.includes('hide console') ||
+      q.includes('hide panels') ||
+      q.includes('clean view') ||
+      q.includes('প্যানেল লুকাও') ||
+      q.includes('পরিষ্কার')
+    ) {
+      this.spatialConsole.detailCard.visible = false;
+      this.spatialConsole.directoryCard.visible = false;
+      finish(bn ? 'স্ক্রিন পরিষ্কার করা হয়েছে। শুধু ভয়েস চালু থাকছে।' : 'View cleaned up. Live voice stays active.');
+      return;
+    }
+    if (
+      q.includes('open menu') ||
+      q.includes('show menu') ||
+      q.includes('মেনু') ||
+      q.includes('বিস্তারিত')
+    ) {
+      this.hud.openDirectory('ubuntu');
+      finish(bn ? 'সম্পূর্ণ মেনু খোলা হয়েছে।' : 'Opened the full menu.');
+      return;
+    }
+    if (
+      q.includes('run all') ||
+      q.includes('start all') ||
+      q.includes('সব চালু') ||
+      q.includes('ডেমো')
+    ) {
+      this.triggerCorePulse();
+      this.audio.playWorkstationSweep();
+      this.cycleWorkstation();
+      finish(
+        bn
+          ? 'কোর পালস, সাউন্ড সুইপ এবং অটো স্টেশন ট্রানজিশন সব চালু করা হয়েছে।'
+          : 'Core pulse, spatial radar sweep, and live station transition started automatically.',
+      );
+      return;
+    }
+
     // 1. Mic / dialog / system controls
-    if (q.includes('stop listening') || q.includes('mic off') || q.includes('মাইক বন্ধ')) {
+    if (q.includes('stop listening') || q.includes('mic off') || q.includes('মাইক বন্ধ') || q.includes('চুপ')) {
       this.voiceAgent.stopListening();
-      finish('Microphone paused. Press V or tap Mic anytime.', false);
+      finish(
+        bn ? 'মাইক বন্ধ করা হয়েছে। দরকার হলে আবার বলুন বা ট্যাপ করুন।' : 'Microphone paused. Tap Mic or press V anytime.',
+        false,
+      );
       return;
     }
     if (q.includes('close directory') || q.includes('close modal') || q === 'close' || q.includes('বন্ধ কর')) {
       this.hud.closeDirectory();
-      finish('Directory closed.');
+      finish(bn ? 'মেনু বন্ধ করা হয়েছে।' : 'Menu closed.');
       return;
     }
     if (q.includes('copy installer') || q.includes('install script')) {
@@ -641,9 +856,474 @@ class AloHangarScene extends xb.Script {
     }
     if (q.includes('voice pipeline') || q.includes('voice server') || q.includes('ভয়েস সার্ভার')) {
       this.hud.openUbuntuEvo('voice');
-      finish('Opened ALO AI Evo v2 voice pipeline worker (faster-whisper + Kokoro-82M).');
+      finish(
+        bn
+          ? 'উবুন্টু ভয়েস পাইপলাইন খোলা হয়েছে — বাংলা ফিমেল TTS (bangla_tts_female, Indic Parler-TTS, Indic-TTS, MMS-TTS) এবং Kokoro-82M যুক্ত।'
+          : 'Opened Zara Ubuntu voice pipeline (bangla_tts_female VITS, Indic Parler-TTS, AI4Bharat Indic-TTS, Meta MMS-TTS & Kokoro-82M).',
+      );
       return;
     }
+    if (
+      q.includes('dual team') ||
+      q.includes('security team') ||
+      q.includes('verifier') ||
+      q.includes('decepticon') ||
+      q.includes('team b') ||
+      q.includes('ডুয়াল টিম') ||
+      q.includes('সিকিউরিটি')
+    ) {
+      this.hud.openUbuntuEvo('dualTeamVerifier');
+      finish(
+        'Opened Team B independent security verifier (dual_team_verifier.py) — checks every staged build before isolated promotion.',
+      );
+      return;
+    }
+    if (
+      q.includes('alo ctl') ||
+      q.includes('alo-ctl') ||
+      q.includes('add mcp') ||
+      q.includes('isolated mcp') ||
+      q.includes('easy install') ||
+      q.includes('learn from open source') ||
+      q.includes('নলেজ')
+    ) {
+      this.hud.openUbuntuEvo('aloCtl');
+      finish(
+        'Opened alo-ctl easy Ubuntu CLI — adds every new MCP or knowledge repo into its own isolated namespace with zero mixing.',
+      );
+      return;
+    }
+    if (
+      q.includes('daemon') ||
+      q.includes('health check') ||
+      q.includes('telemetry') ||
+      q.includes('metrics') ||
+      q.includes('ডেমন') ||
+      q.includes('হেলথ')
+    ) {
+      this.hud.openUbuntuEvo('daemonInstall');
+      finish(
+        'Opened ALO AI Evo daemon installer (alo-daemon-install.sh) and real-time Recharts health-check dashboard.',
+      );
+      return;
+    }
+    // Enterprise Multi-Project Isolation & Variant Routing (Zero Mixup!)
+    if (
+      q.includes('unlock project') ||
+      q.includes('লক খোল') ||
+      q.includes('আনলক')
+    ) {
+      this.hud.lockProject(null);
+      finish(
+        bn
+          ? 'প্রজেক্ট লক খুলে দেওয়া হয়েছে। পরের কাজের আগে প্রজেক্টের নাম বলবেন।'
+          : 'Project lock released. Mention a project name before your next task.',
+      );
+      return;
+    }
+    if (
+      q.includes('list projects') ||
+      q.includes('show projects') ||
+      q.includes('all projects') ||
+      q.includes('প্রজেক্ট লিস্ট') ||
+      q.includes('সকল প্রজেক্ট') ||
+      q.includes('সব প্রজেক্ট') ||
+      q.includes('প্রজেক্ট দেখাও') ||
+      q.includes('ভেরিয়েন্ট') ||
+      q.includes('ভেরিয়েন্ট')
+    ) {
+      const names = this.hud
+        .getProjects()
+        .map((p) => `${p.id} (:${p.mcpPort})`)
+        .join(', ');
+      this.hud.openUbuntuEvo('aloProject');
+      finish(
+        bn
+          ? `আইসোলেটেড প্রজেক্টগুলো খোলা হয়েছে: ${names}। কোনো কাজ দিলে শুধু সেই প্রজেক্টের আলাদা ভেরিয়েন্টে চলবে।`
+          : `Opened isolated projects: ${names}. Every task runs inside its own isolated Git worktree variant.`,
+      );
+      return;
+    }
+
+    // A. Honest Gmail / Email check (NEVER pretend to read private inbox without OAuth!)
+    if (
+      q.includes('email') ||
+      q.includes('gmail') ||
+      q.includes('inbox') ||
+      q.includes('ইমেইল') ||
+      q.includes('জিমেইল') ||
+      q.includes('মেইল')
+    ) {
+      const msg = bn
+        ? 'সত্যি বলতে, আমি এখন আপনার ব্যক্তিগত Gmail ইনবক্স পড়তে পারি না কারণ Google Workspace OAuth (gmail.readonly) এখনো সংযুক্ত করা হয়নি। আপনি চাইলে বলুন—আমি Gmail OAuth কানেকশন সেটআপ করে দেব।'
+        : 'To be completely honest, I cannot read your private Gmail inbox yet because Google Workspace OAuth (gmail.readonly) is not connected. Ask me if you would like to connect Gmail OAuth now.';
+      this.hud.showAssistantCard({
+        label: 'Gmail · Not Connected',
+        answer: msg,
+        isError: true,
+      });
+      finish(msg);
+      return;
+    }
+
+    // B. Real AI / Search / YouTube / News / Coding intent fast-path (bypasses project alias collisions)
+    const isRealAiQuery =
+      q.includes('youtube') ||
+      q.includes('ইউটিউব') ||
+      q.includes('news') ||
+      q.includes('headline') ||
+      q.includes('খবর') ||
+      q.includes('নিউজ') ||
+      q.includes('search') ||
+      q.includes('google') ||
+      q.includes('সার্চ') ||
+      q.includes('খুঁজে') ||
+      q.includes('গুগল') ||
+      q.includes('code') ||
+      q.includes('coding') ||
+      q.includes('script') ||
+      q.includes('python') ||
+      q.includes('typescript') ||
+      q.includes('javascript') ||
+      q.includes('html') ||
+      q.includes('css') ||
+      q.includes('sql') ||
+      q.includes('কোড') ||
+      q.includes('কোডিং') ||
+      q.includes('স্ক্রিপ্ট') ||
+      q.includes('weather') ||
+      q.includes('আবহাওয়া');
+
+    const runLiveAssistant = (promptText: string) => {
+      const locked = this.hud.getLockedProject();
+      this.hud.showAssistantCard({
+        label: bn ? 'ALO AI · লাইভ কাজ করছে...' : 'ALO AI · Working...',
+        answer: bn
+          ? 'Gemini ও Google Search থেকে আসল তথ্য আনা হচ্ছে...'
+          : 'Querying live Gemini + Google Search grounding...',
+      });
+      void askLiveAssistant({
+        prompt: promptText,
+        lang: this.voiceAgent.getLang(),
+        lockedProjectId: locked?.id ?? null,
+      }).then((res) => {
+        if (!res.ok) {
+          this.hud.showAssistantCard({
+            label: res.code === 'MISSING_API_KEY' ? 'API Key Needed' : 'Assistant Error',
+            answer: res.answer,
+            isError: true,
+          });
+          finish(res.spokenSummary);
+          return;
+        }
+        const tagMap: Record<string, string> = {
+          youtube: 'YouTube Search · Live',
+          news: 'Latest News · Live',
+          search: 'Web Search · Live',
+          coding: 'Coding · Gemini Helium',
+          general: 'ALO AI · Live',
+        };
+        this.hud.showAssistantCard({
+          label: tagMap[res.intent ?? 'general'] ?? 'ALO AI · Live',
+          answer: res.answer,
+          sources: res.sources,
+          directSearchUrl: res.directSearchUrl,
+        });
+        finish(res.spokenSummary);
+      });
+    };
+
+    // 1.5 Direct Voice Routing for ALL 9 Autonomous Zara Capabilities
+    if (/command hub|all features|all tools|কমান্ড হাব|সব ফিচার/.test(q)) {
+      this.hud.openDirectory('hub');
+      finish(bn ? '৯-সিস্টেম কমান্ড হাব খোলা হয়েছে।' : 'Opened Zara 9-System Command Hub.');
+      return;
+    }
+
+    // Screen Intelligence
+    if (/look at (my )?screen|analyze (my )?screen|read (my )?screen|capture screen|স্ক্রিন দেখো|স্ক্রিন বিশ্লেষণ/.test(q)) {
+      finish(bn ? 'স্ক্রিন শেয়ার সিলেক্ট করুন, আমি এখনই দেখে বলছি।' : 'Select the screen to share and I will analyze it right away.');
+      void this.handleScreenAnalysis(text);
+      return;
+    }
+
+    // Persistent Memory
+    if (/^(remember|save memory|note that)\s+/i.test(text) || q.startsWith('মনে রাখো') || q.startsWith('সেভ করো')) {
+      const val = text.replace(/^(remember|save memory|note that|মনে রাখো|সেভ করো)[:\s]*/i, '').trim();
+      if (val) {
+        void saveMemory(val, 'note').then((res) => {
+          const msg = res.ok
+            ? (bn ? `মনে রাখা হয়েছে: ${val}` : `Saved to persistent memory: ${val}`)
+            : (res.error || 'Could not save memory.');
+          this.hud.showAssistantCard({ label: 'Zara · Persistent Memory', answer: msg });
+          finish(msg);
+        });
+        return;
+      }
+    }
+    if (/show memory|my memories|what do you remember|মেমোরি দেখাও/.test(q)) {
+      void fetchMemories().then((mems) => {
+        const body = mems.length
+          ? mems.slice(0, 8).map((m) => `• [${m.category}] ${m.value}`).join('\n')
+          : (bn ? 'এখনো কোনো মেমোরি সেভ করা নেই।' : 'No saved memories yet.');
+        this.hud.showAssistantCard({ label: `Zara · Memory (${mems.length})`, answer: body });
+        finish(bn ? `মোট ${mems.length}টি তথ্য মনে রাখা আছে।` : `I have ${mems.length} items in persistent memory.`);
+      });
+      return;
+    }
+
+    // Task Planning
+    if (/^(add task|create task|plan task)\s+/i.test(text) || q.startsWith('টাস্ক অ্যাড') || q.startsWith('টাস্ক যোগ')) {
+      const title = text.replace(/^(add task|create task|plan task|টাস্ক অ্যাড করো|টাস্ক যোগ করো|টাস্ক অ্যাড|টাস্ক যোগ)[:\s]*/i, '').trim();
+      if (title) {
+        void addTask(title, 'normal', this.hud.getLockedProject()?.id).then((res) => {
+          const msg = res.ok
+            ? (bn ? `টাস্ক প্ল্যানে যোগ হয়েছে: ${title}` : `Added task: ${title}`)
+            : (res.error || 'Could not add task.');
+          this.hud.showAssistantCard({ label: 'Zara · Task Planner', answer: msg });
+          finish(msg);
+        });
+        return;
+      }
+    }
+    if (/show (my )?tasks|list tasks|task list|টাস্ক দেখাও/.test(q)) {
+      void fetchTasks().then((tasks) => {
+        const open = tasks.filter((t) => t.status !== 'done');
+        const body = tasks.length
+          ? tasks.slice(0, 10).map((t) => `${t.status === 'done' ? '✓' : '○'} ${t.title}`).join('\n')
+          : (bn ? 'কোনো টাস্ক নেই।' : 'No planned tasks yet.');
+        this.hud.showAssistantCard({ label: `Zara · Tasks (${open.length} open)`, answer: body });
+        finish(bn ? `আপনার ${open.length}টি খোলা টাস্ক আছে।` : `You have ${open.length} open tasks.`);
+      });
+      return;
+    }
+
+    // Website Reverse Engineering (SSRF-safe live inspector)
+    const urlMatch = text.match(/(https?:\/\/[^\s]+|(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|ai|bd|app|xyz)(?:\/[^\s]*)?)/i);
+    if (urlMatch && /inspect|reverse engineer|analyze site|check website|ওয়েবসাইট|সাইট চেক|রিভার্স/.test(q)) {
+      const targetUrl = urlMatch[1];
+      this.hud.showAssistantCard({ label: 'Zara · Website Inspector', answer: `Inspecting ${targetUrl}...` });
+      void inspectWebsite(targetUrl, true).then((res) => {
+        if (!res.ok) {
+          this.hud.showAssistantCard({ label: 'Inspector Error', answer: res.error || 'Failed', isError: true });
+          finish(res.error || 'Website inspection failed.');
+          return;
+        }
+        const summary = `HTTP ${res.status} — ${res.title}. Tech: ${(res.techStack || []).join(', ') || 'none detected'}.`;
+        const body = [
+          summary,
+          `Scripts: ${res.scripts?.length ?? 0} · Forms: ${res.formCount ?? 0} · Links: ${res.linkCount ?? 0}`,
+          `API hints: ${(res.apiHints || []).join(', ') || 'none'}`,
+          `Security: HSTS=${res.securityHeaders?.hsts}, CSP=${res.securityHeaders?.csp}`,
+          res.aiSummary ? `\n${res.aiSummary}` : '',
+        ].filter(Boolean).join('\n');
+        this.hud.showAssistantCard({ label: `Reverse Engineering · ${res.url}`, answer: body });
+        finish(summary);
+      });
+      return;
+    }
+
+    // AI Skill Forge & Self-Improvement
+    if (/create skill|forge skill|generate skill|build skill|নতুন স্কিল|স্কিল বানাও/.test(q)) {
+      const goal = text.replace(/(create skill|forge skill|generate skill|build skill|নতুন স্কিল বানাও|স্কিল বানাও)[:\s]*/i, '').trim() || text;
+      const lang: 'python' | 'bash' | 'typescript' = /bash|shell/.test(q) ? 'bash' : /typescript|ts\b/.test(q) ? 'typescript' : 'python';
+      this.hud.showAssistantCard({ label: 'Zara · Skill Forge', answer: `Synthesizing safe ${lang} skill...` });
+      void forgeSkill(goal, lang).then((res) => {
+        if (res.ok && res.skill) {
+          const msg = bn
+            ? `নতুন স্কিল '${res.skill.name}' তৈরি হয়েছে (স্ট্যাটাস: ${res.skill.status})।`
+            : `Forged skill '${res.skill.name}' (${res.skill.language}, status: ${res.skill.status}).`;
+          this.hud.showAssistantCard({
+            label: `Skill Forge · ${res.skill.name} v${res.skill.version}`,
+            answer: `${msg}\n\n\`\`\`${res.skill.language}\n${res.skill.code}\n\`\`\``,
+          });
+          finish(msg);
+        } else {
+          finish(res.error || 'Could not forge skill.');
+        }
+      });
+      return;
+    }
+
+    // Self-Healing & Error Recovery
+    if (/self heal|auto heal|run diagnostic|health check|diagnose error|সেলফ হিল|হিল করো|এরর চেক/.test(q)) {
+      void runSelfHeal(text).then((res) => {
+        if (res.ok && res.record) {
+          this.hud.showAssistantCard({
+            label: `Zara · Self-Heal (${res.record.status})`,
+            answer: `${res.record.diagnosis}\n\nNext: ${res.record.fixPlan}`,
+          });
+          finish(bn ? `সেলফ-হিল চেক সম্পন্ন: ${res.record.status}` : `Self-heal scan complete: ${res.record.status}.`);
+        }
+      });
+      return;
+    }
+
+    // All-Project Control (Batch isolated Virtual MCP dispatch)
+    if (/run all projects|all projects|dispatch all|সব প্রজেক্ট/.test(q)) {
+      void dispatchAllProjects(text).then((res) => {
+        if (res.ok && res.results) {
+          const lines = res.results.map((r) => `• ${r.projectId} (:${r.mcpPort}) → ${r.ok ? 'STAGED' : 'BLOCKED'} [${r.tool}]`).join('\n');
+          this.hud.showAssistantCard({ label: `All-Project Control (${res.dispatched})`, answer: `${lines}\n\n${res.note ?? ''}` });
+          finish(
+            bn
+              ? `${res.dispatched}টি আলাদা প্রজেক্ট নেমস্পেসে নিরাপদে কাজ পাঠানো হয়েছে।`
+              : `Dispatched isolated tasks across all ${res.dispatched} project namespaces.`,
+          );
+        }
+      });
+      return;
+    }
+
+    // PC Control / Playwright Browser Automation Planner
+    if (/automate browser|pc control|browser automation|playwright plan|ব্রাউজার অটোমেশন|পিসি কন্ট্রোল/.test(q)) {
+      void generateAutomationPlan(text).then((res) => {
+        if (res.ok && res.plan) {
+          this.hud.showAssistantCard({ label: 'Zara · PC / Browser Automation', answer: res.plan });
+          finish(bn ? 'PC ও Playwright অটোমেশন প্ল্যান তৈরি করা হয়েছে।' : 'Generated your safe PC and Playwright automation plan.');
+        }
+      });
+      return;
+    }
+
+    // Android AI Assistant & Phone Automation
+    if (/android|phone battery|send sms|open whatsapp|ফোনের ব্যাটারি|ফোন অটোমেশন|অ্যান্ড্রয়েড/.test(q)) {
+      void queueAndroidCommand(text).then((res) => {
+        if (res.ok && res.item) {
+          this.hud.showAssistantCard({
+            label: `Zara · Android Bridge (${res.item.actionType})`,
+            answer: `Queued: ${res.item.command}\n\nADB/Termux:\n\`\`\`bash\n${res.item.adbHint}\n\`\`\`\n\n${res.note ?? ''}`,
+          });
+          finish(
+            bn
+              ? `অ্যান্ড্রয়েড কমান্ড কিউতে রাখা হয়েছে (${res.item.actionType})।`
+              : `Queued Android ${res.item.actionType} command for your phone bridge.`,
+          );
+        }
+      });
+      return;
+    }
+
+    // Arduino & Sensor Workflows
+    if (/arduino|esp32|dht11|hc-sr04|ultrasonic|oled|servo|pir sensor|circuit|wiring|আর্ডুইনো|সেন্সর/.test(q)) {
+      const board = /uno|arduino/.test(q) ? 'arduino-uno' : 'esp32';
+      const sensor = /dht/.test(q) ? 'dht11' : /sr04|ultrasonic/.test(q) ? 'hc-sr04' : /oled/.test(q) ? 'oled-ssd1306' : /servo/.test(q) ? 'servo' : /relay/.test(q) ? 'relay' : /pir|motion/.test(q) ? 'pir-sensor' : 'dht11';
+      this.hud.showAssistantCard({ label: 'Zara · Arduino Engineer', answer: `Building wiring & .ino sketch for ${board} + ${sensor}...` });
+      void buildHardwareWorkflow(board, sensor, text).then((res) => {
+        if (res.ok && res.firmware) {
+          this.hud.showAssistantCard({ label: `Hardware · ${res.board?.name ?? board}`, answer: res.firmware });
+          finish(bn ? `${board} এবং ${sensor}-এর ওয়্যারিং ও কোড তৈরি হয়েছে।` : `Generated wiring and firmware for ${board} with ${sensor}.`);
+        }
+      });
+      return;
+    }
+
+    // Multiple AI Models Router
+    if (/show models|list models|which model|ai models|মডেল দেখাও/.test(q)) {
+      void fetchModels().then(({ activeModel, models }) => {
+        const lines = models.map((m) => `• ${m.id} (${m.provider}) — ${m.status}`).join('\n');
+        this.hud.showAssistantCard({ label: `Multi-Model Router (Active: ${activeModel})`, answer: lines });
+        finish(bn ? `বর্তমানে সক্রিয় মডেল ${activeModel}। মোট ${models.length}টি ব্যাকএন্ড যুক্ত আছে।` : `Active model is ${activeModel}, with ${models.length} backends configured.`);
+      });
+      return;
+    }
+
+    if (isRealAiQuery) {
+      runLiveAssistant(text);
+      return;
+    }
+
+    const isHangarNav =
+      q.includes('pulse') ||
+      q.includes('activate core') ||
+      q.includes('পালস') ||
+      q.includes('teleport') ||
+      q.includes('next pad') ||
+      q.includes('next station') ||
+      q.includes('পরের') ||
+      q.includes('station');
+
+    const projMatch = isHangarNav
+      ? { match: null, ambiguous: [] }
+      : detectProjectFromVoice(text, this.hud.getProjects());
+    if (projMatch.ambiguous.length > 1) {
+      const list = projMatch.ambiguous.map((p) => p.id).join(', ');
+      finish(
+        bn
+          ? `এখানে একাধিক প্রজেক্ট মিলে গেছে (${list})। মিক্সআপ এড়াতে ঠিক কোন প্রজেক্টে কাজ করব সেটা বলুন।`
+          : `Multiple projects matched (${list}). To avoid mixups, please confirm which single project to lock.`,
+      );
+      return;
+    }
+    if (projMatch.match) {
+      const target = projMatch.match;
+      const isWork = looksLikeProjectWork(text) || text.split(/\s+/).length >= 3;
+      if (isWork) {
+        this.triggerCorePulse();
+        const tool = target.allowedTools[0] ?? 'worktree_edit';
+        void invokeMcpNamespace(target.id, tool, text).then((mcpRes) => {
+          void this.telemetry.dispatchProjectVariant(target.id, text);
+          if (mcpRes.ok && mcpRes.variant) {
+            void this.hud.syncProjectsFromGateway();
+            this.hud.lockProject(target.id);
+            const msg = bn
+              ? `'${target.id}' নেমস্পেসে (${mcpRes.namespace}, পোর্ট ${mcpRes.mcpPort}) আলাদা ভেরিয়েন্ট ${mcpRes.variant.variantId} স্টেজ করা হয়েছে। Ubuntu হোস্টে চালাতে কমান্ড নিচে দেওয়া হলো।`
+              : `Staged isolated variant ${mcpRes.variant.variantId} inside namespace ${mcpRes.namespace} (port ${mcpRes.mcpPort}).`;
+            this.hud.showAssistantCard({
+              label: `Virtual MCP · ${target.id} (:${mcpRes.mcpPort})`,
+              answer: `${msg}\n\n\`\`\`bash\n${mcpRes.ubuntuCommand ?? ''}\n\`\`\`\n\n${mcpRes.note ?? ''}`,
+            });
+            finish(msg);
+          } else {
+            this.hud.showAssistantCard({
+              label: `MCP Guard · ${target.id}`,
+              answer: mcpRes.error || 'Could not invoke namespace.',
+              isError: true,
+            });
+            finish(mcpRes.error || 'Virtual MCP invocation failed.');
+          }
+        });
+        return;
+      }
+      this.hud.lockProject(target.id);
+      finish(
+        bn
+          ? `'${target.id}' নেমস্পেস লক করা হয়েছে (পোর্ট ${target.mcpPort})। এখন এই প্রজেক্টের কাজ বলুন।`
+          : `Locked voice session to '${target.id}' (MCP port ${target.mcpPort}). Give your task anytime.`,
+      );
+      return;
+    }
+    if (looksLikeProjectWork(text)) {
+      const locked = this.hud.getLockedProject();
+      if (locked) {
+        const tool = locked.allowedTools[0] ?? 'worktree_edit';
+        void invokeMcpNamespace(locked.id, tool, text).then((mcpRes) => {
+          if (mcpRes.ok && mcpRes.variant) {
+            void this.hud.syncProjectsFromGateway();
+            const msg = bn
+              ? `লক করা '${locked.id}' নেমস্পেসে ভেরিয়েন্ট ${mcpRes.variant.variantId} স্টেজ করা হয়েছে।`
+              : `Staged variant ${mcpRes.variant.variantId} inside locked namespace '${locked.id}'.`;
+            this.hud.showAssistantCard({
+              label: `Virtual MCP · ${locked.id} (:${mcpRes.mcpPort})`,
+              answer: `${msg}\n\n\`\`\`bash\n${mcpRes.ubuntuCommand ?? ''}\n\`\`\``,
+            });
+            finish(msg);
+          } else {
+            this.hud.showAssistantCard({
+              label: `MCP Guard · ${locked.id}`,
+              answer: mcpRes.error || 'Namespace error.',
+              isError: true,
+            });
+            finish(mcpRes.error || 'Namespace error.');
+          }
+        });
+        return;
+      }
+      // Fall through cleanly to real Gemini coding/help instead of blocking non-project questions!
+      runLiveAssistant(text);
+      return;
+    }
+
     if (
       q.includes('ubuntu') ||
       q.includes('server evo') ||
@@ -657,7 +1337,36 @@ class AloHangarScene extends xb.Script {
     ) {
       this.hud.openUbuntuEvo('install');
       finish(
-        'Opened ALO AI Evo v2 Ubuntu Server suite with 10 hardened pillars, comparison matrix, and 9 complete deployable files.',
+        'Opened ALO AI Evo v2 Ubuntu Server suite with Brahma-Ai-Evo parity modules, multi-project isolation, dual-team security gate, live Recharts monitoring, and 16 deployable files.',
+      );
+      return;
+    }
+    if (
+      q.includes('refresh top 20') ||
+      q.includes('sync top 20') ||
+      q.includes('update top 20')
+    ) {
+      this.hud.openDirectory('weekly');
+      void this.hud.refreshWeeklyTop20().then((state) => {
+        finish(
+          state.source === 'live'
+            ? `Live GitHub refresh complete — synced ${state.items.length} Top 20 repositories.`
+            : 'Using curated Weekly Top 20 snapshot (GitHub API unavailable or rate-limited).',
+        );
+      });
+      return;
+    }
+    if (
+      q.includes('weekly top 20') ||
+      q.includes('top 20') ||
+      q.includes('jarvis topic') ||
+      q.includes('jarvis repos') ||
+      q.includes('টপ ২০') ||
+      q.includes('জার্ভিস')
+    ) {
+      this.hud.openDirectory('weekly');
+      finish(
+        'Opened Weekly Top 20 GitHub Radar anchored on github.com/topics/jarvis-ai with live refresh and Ubuntu weekly auto-sync.',
       );
       return;
     }
@@ -887,9 +1596,8 @@ class AloHangarScene extends xb.Script {
       }
     }
 
-    finish(
-      `Ready with ${BUILDONAUT_PROJECTS.length} builds, ${OPEN_SOURCE_SKILLS.length} skills, ${OPEN_SOURCE_REPOS.length} repos & ${ALL_BUILDONAUT_LINKS.length} links. Try "go to skills vault", "find music repos", "open marketing", or "pulse".`,
-    );
+    // 7. Real AI fallback — sends natural speech straight to Gemini + Google Search (ZERO echoing!)
+    runLiveAssistant(text);
   }
 
   /** Computes beam origin from pinched hand midpoint, XR controller ray, or desktop cockpit anchor. */
@@ -1009,6 +1717,45 @@ class AloHangarScene extends xb.Script {
     const dt = Math.min(0.05, Math.max(0.001, now - this.lastTime));
     this.lastTime = now;
     this.elapsed += dt;
+
+    // Track real smoothed WebXR frame performance for Recharts telemetry dashboard
+    const instMs = dt * 1000;
+    const instFps = Math.min(120, Math.max(1, 1 / dt));
+    this.smoothFrameMs += (instMs - this.smoothFrameMs) * 0.08;
+    this.smoothFps += (instFps - this.smoothFps) * 0.08;
+    this.telemetrySyncAccum += dt;
+    if (this.telemetrySyncAccum >= 0.4) {
+      this.telemetrySyncAccum = 0;
+      const renderer = xb.core.renderer;
+      let drawCalls = 0;
+      let triangles = 0;
+      let geometries = 0;
+      let textures = 0;
+      if (renderer instanceof THREE.WebGLRenderer) {
+        drawCalls = renderer.info.render.calls;
+        triangles = renderer.info.render.triangles;
+        geometries = renderer.info.memory.geometries;
+        textures = renderer.info.memory.textures;
+      }
+      const perfMem = (performance as Performance & { memory?: { usedJSHeapSize?: number } }).memory;
+      const heapMb = perfMem?.usedJSHeapSize ? Math.round(perfMem.usedJSHeapSize / (1024 * 1024)) : 0;
+      for (const ws of this.workstations) {
+        this.stationEnergyMap[ws.definition.id] = this.audio.getStationEnergy(ws.definition.id);
+      }
+      this.telemetry.updateSceneMetrics({
+        fps: this.smoothFps,
+        frameTimeMs: this.smoothFrameMs,
+        drawCalls,
+        triangles,
+        geometries,
+        textures,
+        heapMb,
+        isARSession: this.isARSession,
+        activeStationId: this.activeStationId,
+        hoveredStationId: this.hoveredStationId,
+        stationEnergies: this.stationEnergyMap,
+      });
+    }
 
     // Keep Web Audio HRTF listener locked to the active camera pose
     this.audio.updateListener(xb.core.camera);
@@ -1173,6 +1920,7 @@ class AloHangarScene extends xb.Script {
     this.chatPanel.dispose();
     this.spatialConsole.dispose();
     this.hud.dispose();
+    this.telemetry.dispose();
     this.textures.dispose();
     this.audio.dispose();
     if (this.envTexture) {
