@@ -6,6 +6,8 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import { createZaraCapabilitiesRouter, getMemoryContextSummary } from './server/zaraCapabilities.ts';
+import { createBrahmaCoreRouter } from './server/brahmaCore.ts';
+import { appendAudit, scanPromptInjection } from './server/brahmaSecurityGateway.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -243,6 +245,28 @@ app.post('/api/assistant', async (req: Request, res: Response) => {
   }
   if (rawPrompt.length > 4000) {
     res.status(400).json({ error: 'Prompt exceeds 4000 characters.' });
+    return;
+  }
+
+  // Zero-Trust Prompt Injection Defense before invoking Gemini
+  const piScan = scanPromptInjection(rawPrompt, 'owner');
+  if (!piScan.safe) {
+    const reason = piScan.blockedRules.map((r) => `${r.id}: ${r.reason}`).join('; ');
+    appendAudit({
+      actor: 'assistant-route',
+      role: 'owner',
+      action: 'assistant_prompt_guard',
+      target: 'gemini-helium',
+      decision: 'blocked_injection',
+      evidence: reason,
+    });
+    res.status(403).json({
+      error:
+        lang === 'bn-BD'
+          ? `নিরাপত্তা গার্ড এই কমান্ডটি ব্লক করেছে (${reason})।`
+          : `Blocked by Brahma Prompt Injection Guard (${reason}).`,
+      code: 'PROMPT_INJECTION_BLOCKED',
+    });
     return;
   }
 
@@ -640,6 +664,9 @@ app.use(
     invokeNamespaceTask: invokeNamespaceInternal,
   }),
 );
+
+// Mount ALO Brahma Core (Security Gateway, 4-tier Memory, 10 Agents, Hardware Safety, Document Studio, Customer Isolation, Server A/B)
+app.use('/api', createBrahmaCoreRouter(getGeminiClient));
 
 // ---------- Boot Vite Middleware (Dev) or Static dist/ (Prod) ----------
 async function start() {

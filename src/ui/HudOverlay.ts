@@ -61,6 +61,7 @@ import {
   invokeMcpNamespace,
 } from '../services/AssistantClient.ts';
 import type { VoiceLang, VoiceStatus } from '../services/VoiceAgent.ts';
+import { renderBrahmaDashboard } from './BrahmaDashboardView.ts';
 import { renderCommandHub } from './CommandHubView.ts';
 import { TelemetryChartsMount } from './TelemetryCharts.ts';
 
@@ -470,6 +471,7 @@ export class HudOverlay {
     this.dirTabsContainer = document.createElement('div');
     this.dirTabsContainer.className = 'bh-dir-tabs';
     const dirTabs: { id: DirectoryTab; label: string }[] = [
+      { id: 'brahma', label: 'Brahma Core (31)' },
       { id: 'hub', label: 'Command Hub (9)' },
       { id: 'ubuntu', label: 'ALO Evo (Ubuntu Server)' },
       { id: 'weekly', label: 'Weekly Top 20' },
@@ -906,6 +908,14 @@ export class HudOverlay {
       this.filterTabsContainer.appendChild(tab);
     };
 
+    if (this.activeTab === 'brahma') {
+      const note = document.createElement('span');
+      note.className = 'bh-item-slug';
+      note.textContent = 'ALO LABS Zero-Trust owner dashboard — security gateway, audit ledger, approvals, hardware safety, docs & isolated customer chat.';
+      this.filterTabsContainer.appendChild(note);
+      return;
+    }
+
     if (this.activeTab === 'hub') {
       const note = document.createElement('span');
       note.className = 'bh-item-slug';
@@ -1024,7 +1034,9 @@ export class HudOverlay {
     this.modalBody.innerHTML = '';
     const q = this.searchInput.value.trim().toLowerCase();
 
-    if (this.activeTab === 'hub') {
+    if (this.activeTab === 'brahma') {
+      renderBrahmaDashboard(this.modalBody, (msg) => this.showToast(msg));
+    } else if (this.activeTab === 'hub') {
       renderCommandHub(this.modalBody, {
         onScreenCapture: () => {
           this.closeDirectory();

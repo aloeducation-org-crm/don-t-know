@@ -49,6 +49,12 @@ import {
   runSelfHeal,
   saveMemory,
 } from './services/ZaraCapabilitiesClient.ts';
+import {
+  fetchSecurityOverview,
+  updateSystemMode,
+  validateHardwareSafety,
+  verifyAuditIntegrity,
+} from './services/BrahmaClient.ts';
 import { TelemetryService } from './services/TelemetryService.ts';
 import { VoiceAgent, isBanglaText } from './services/VoiceAgent.ts';
 import { SpatialConsole } from './ui/SpatialConsole.ts';
@@ -1032,6 +1038,73 @@ class AloHangarScene extends xb.Script {
         finish(res.spokenSummary);
       });
     };
+
+    // 1.4 Direct Voice Routing for ALO Brahma Core & Zero-Trust Controls
+    if (/brahma(\s+dashboard|\s+core)?|security center|owner dashboard|ব্রহ্মা(\s+ড্যাশবোর্ড)?|সিকিউরিটি সেন্টার/.test(q)) {
+      this.hud.openDirectory('brahma');
+      finish(bn ? 'ব্রহ্মা কোর ও জিরো-ট্রাস্ট ড্যাশবোর্ড খোলা হয়েছে।' : 'Opened ALO Brahma Core Owner Dashboard.');
+      return;
+    }
+
+    if (/verify audit|check audit|audit integrity|অডিট চেক|অডিট ভেরিফাই/.test(q)) {
+      void verifyAuditIntegrity().then((res) => {
+        const msg = res.valid
+          ? (bn ? `অডিট লেজার সম্পূর্ণ অক্ষত রয়েছে। মোট ${res.checked}টি এন্ট্রি যাচাই হয়েছে।` : `Audit ledger verified intact. ${res.checked} hash-chained entries checked.`)
+          : (bn ? `সতর্কতা! অডিট লেজারে অসামঞ্জস্য পাওয়া গেছে: ${res.reason ?? 'unknown'}` : `Alert! Audit chain verification failed: ${res.reason ?? 'unknown'}`);
+        this.hud.showAssistantCard({ label: 'Brahma · Audit Integrity', answer: msg, isError: !res.valid });
+        finish(msg);
+      });
+      return;
+    }
+
+    const modeMatch = q.match(/\b(eco|standard|intensive)\s+mode\b/) ||
+      (q.includes('ইকো মোড') ? ['eco mode', 'eco'] : q.includes('স্ট্যান্ডার্ড মোড') ? ['standard mode', 'standard'] : q.includes('ইনটেনসিভ মোড') ? ['intensive mode', 'intensive'] : null);
+    if (modeMatch) {
+      const targetMode = modeMatch[1] as 'eco' | 'standard' | 'intensive';
+      void updateSystemMode(targetMode).then((res) => {
+        const msg = res.ok
+          ? (bn ? `সিস্টেম অপারেটিং মোড ${targetMode.toUpperCase()} তে পরিবর্তন করা হয়েছে।` : `Operating mode switched to ${targetMode.toUpperCase()}.`)
+          : (bn ? 'অপারেটিং মোড পরিবর্তন করা যায়নি।' : 'Could not update operating mode.');
+        this.hud.showAssistantCard({ label: 'Brahma · Operating Mode', answer: msg, isError: !res.ok });
+        finish(msg);
+      });
+      return;
+    }
+
+    if (/\b(pending\s+)?approvals?\b|অনুমোদন/.test(q) && !q.includes('policy')) {
+      void fetchSecurityOverview().then((ov) => {
+        if (!ov) {
+          const err = bn ? 'সিকিউরিটি ওভারভিউ পাওয়া যায়নি।' : 'Unable to fetch security overview.';
+          this.hud.showAssistantCard({ label: 'Brahma · Approvals', answer: err, isError: true });
+          finish(err);
+          return;
+        }
+        const pending = ov.approvals.filter((a) => a.status === 'pending');
+        const detail = pending.length
+          ? pending.slice(0, 6).map((a) => `• ${a.action} → ${a.target} (${a.reason})`).join('\n')
+          : (bn ? 'এই মুহূর্তে কোনো অনুমোদন অপেক্ষমাণ নেই।' : 'No pending approvals right now.');
+        this.hud.showAssistantCard({ label: `Brahma · Approvals (${pending.length})`, answer: detail });
+        finish(bn ? `মোট ${pending.length}টি অনুমোদন অপেক্ষমাণ আছে।` : `There are ${pending.length} pending approvals.`);
+      });
+      return;
+    }
+
+    if (/hardware safety|check esp32|hc-sr04|esp32.*5v|হার্ডওয়্যার সেফটি/.test(q)) {
+      const hasDivider = /divider|ডিভাইডার/.test(q);
+      void validateHardwareSafety({ boardId: 'esp32', sensorId: 'hc-sr04', hasVoltageDivider: hasDivider }).then((res) => {
+        const warnings = res.warnings.length ? `\n\n${res.warnings.map((w) => `• ${w}`).join('\n')}` : '';
+        const summary = res.safe
+          ? (bn ? `ভোল্টেজ ডিভাইডার সহ ESP32 ও HC-SR04 নিরাপদ (${res.classification})।` : `ESP32 + HC-SR04 with voltage divider is ${res.classification}.`)
+          : (bn ? `নিরাপত্তা সতর্কতা! ভোল্টেজ ডিভাইডার ছাড়া ESP32 (3.3V) ও 5V HC-SR04 সরাসরি সংযোগ ব্লক করা হয়েছে।` : `Safety block! Direct ESP32 (3.3V) to 5V HC-SR04 wiring is blocked without a voltage divider.`);
+        this.hud.showAssistantCard({
+          label: `Brahma · Hardware Safety (${res.classification})`,
+          answer: `${summary}${warnings}`,
+          isError: !res.safe,
+        });
+        finish(summary);
+      });
+      return;
+    }
 
     // 1.5 Direct Voice Routing for ALL 9 Autonomous Zara Capabilities
     if (/command hub|all features|all tools|কমান্ড হাব|সব ফিচার/.test(q)) {
