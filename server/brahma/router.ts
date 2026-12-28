@@ -30,7 +30,7 @@ import { brahmaChat, brahmaChatStream, summariseConversation, setPersonality, ge
 import { searchMemories } from './semanticMemory.ts';
 import { updateMemory, exportMemories, importMemories, looksLikeSecret } from './memoryEngine.ts';
 import { enqueueAgentTask, queueStats, setAgentConfig } from './agentTasks.ts';
-import { cloneWorkspace, listWorkspaces, listWorkspaceFiles, readWorkspaceFile, writeWorkspaceFile, runWorkspaceCheck, workspaceDiff, pushWorkspace } from './codingWorkspace.ts';
+import { cloneWorkspace, listWorkspaces, listWorkspaceFiles, readWorkspaceFile, writeWorkspaceFile, runWorkspaceCheck, workspaceDiff, pushWorkspace, createWorkspacePullRequest } from './codingWorkspace.ts';
 import { transcribeAudio, synthesizeSpeech } from './voiceServices.ts';
 import { homeAssistantCall, homeAssistantServices, homeAssistantEntity, homeAssistantCallVerified, HA_DISRUPTIVE_DOMAINS, spotifyApi, spotifyPlay, spotifyPause, spotifySkip } from './integrations2.ts';
 import { poiSearch } from './geo.ts';
@@ -524,6 +524,21 @@ export function createBrahmaRouter(): Router {
     const identity = id(req); if (denyWrite(identity, res)) return;
     const out = await runWorkspaceCheck(String(req.params.wsid), String(req.body?.script || 'test'));
     res.json({ ...out });
+  });
+  r.post('/coding/:wsid/pull-request', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const ws = listWorkspaces().find((w) => w.id === req.params.wsid);
+    if (!ws) { res.status(404).json({ ok: false, error: 'Workspace not found.' }); return; }
+    const action = `pull-request:${ws.owner}/${ws.repo}`;
+    const token = String(req.body?.capabilityToken || '');
+    const preview = verifyCapabilityToken(token, action);
+    if (!preview.ok) {
+      const approval = createApproval(identity, action, 'approval', `Create GitHub PR from BRAHMA workspace ${ws.id} branch alo/brahma/${ws.id} in ${ws.owner}/${ws.repo}. Merge stays owner-only on GitHub.`, { workspaceId: ws.id });
+      res.status(403).json({ ok: false, needsApproval: true, approvalId: approval.id, detail: `Owner approval required. ${preview.reason} Approval ${approval.id} created — decide it, then retry with the issued capability token.` });
+      return;
+    }
+    const out = await createWorkspacePullRequest(ws.id, { title: String(req.body?.title || ''), body: String(req.body?.body || ''), base: String(req.body?.base || '') || undefined }, token, (t, a) => { const v = verifyCapabilityToken(t, a, { consume: true }); return { ok: v.ok, reason: v.reason }; });
+    res.status(out.ok ? 201 : 400).json({ ok: out.ok, needsApproval: out.needsApproval, error: out.error, detail: out.detail, pull: out.pull });
   });
   r.get('/coding/:wsid/diff', async (req, res) => res.json({ ok: true, ...((await workspaceDiff(String(req.params.wsid))) as Record<string, unknown>) }));
   r.post('/coding/:wsid/push', async (req, res) => {

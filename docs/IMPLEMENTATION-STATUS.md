@@ -126,3 +126,16 @@ Baseline re-verified: 238 checks PASS, src tsc clean, build PASS, HEAD 1b2492f. 
 Tests: +34 master checks → **272 total PASS** (21+16+36+63+40+62+34). tsc src clean, tsc server 0 errors, build PASS, npm audit 5 (breaking-major deferral unchanged).
 
 Still BLOCKED: Server A audit/deploy (owner approval), Server B drill, Ollama/voice/restic installs (Server A), real Spotify/HA creds, Android build/device + Windows-PC, PR-create API, MQTT listener, PostgreSQL backend. No PARTIAL/BLOCKED item marked PASS.
+
+## Master pass 2 (2026-12-28, on top of 2311e76) — PR creation, circuit breaker, load evidence
+
+Baseline re-verified: 272 checks PASS at 2311e76, TS clean both configs, build PASS. New work closing audit gaps (nothing fabricated; live side-effects avoided where they'd touch the owner's real repo):
+
+- **GitHub PR creation** (`githubCreatePull` + `createWorkspacePullRequest` + `POST /coding/:wsid/pull-request`): real `POST /repos/:owner/:repo/pulls` via ghJson; pre-network validation (repo format, title, head≠base, branch charset); workspace path mirrors push approval discipline (preview verify → owner approval created 403 → single-use token consumed inside); head is always the pushed `alo/brahma/{wsid}` branch; merge is never performed by BRAHMA. **Live evidence:** unknown workspace 404; no-token → 403 `needsApproval` with real approval `apr-dcc3b0c5`; bogus-repo probe → honest GitHub 404/no-token error, nothing created. A real PR was deliberately NOT created on don-t-know (owner repo; needs owner's explicit go-ahead).
+- **Auto-heal circuit breaker** (`serverAgent.ts`): per-service remediation initiations capped at 3/hour (`remediationLog`, additive store section); 4th `requestIncidentFix` refused with breaker-open error + denied audit. No restart loops possible through this path. Tested (allow×3 → open → refuse).
+- **Voice evidence**: real generated WAV (PCM sine, base64) → transcribe returns honest `FASTER_WHISPER_URL not configured`; Bangla synthesize → honest `PIPER_TTS_URL not configured`. No transcript/Bangla-voice claim (models still BLOCKED on Server A).
+- **Load probe** (`scripts/load-probe.mjs`, read-only endpoints): sandbox container, concurrency 20 × 20 req/endpoint × 3 endpoints = 60 requests, **0 errors**, wall 145ms; p50: /ready 36ms, /evolution/metrics 30ms, /agent-card 12ms (p95 ≤60ms). Sandbox-only numbers — explicitly NOT a production capacity claim and no 500-user claim is made.
+
+Tests: +11 master checks → **283 total PASS** (21+16+36+63+40+62+45). TS src+server 0 errors. Build PASS. Acceptance accounting unchanged: still PARTIALLY COMPLETE, verified 3/15 groups (20%) — PR *live-creation* and live auto-heal remain owner/environment-gated, so F/Auto-Heal stay PARTIAL (stronger, not promoted).
+
+Still BLOCKED: Server A audit/deploy, Server B drill, Ollama/voice/restic installs, real Spotify/HA creds, Android build/device + Windows-PC, MQTT listener, PostgreSQL backend, npm breaking-major upgrades.

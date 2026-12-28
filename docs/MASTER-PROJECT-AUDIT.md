@@ -93,3 +93,11 @@ In-process async agent queue (concurrency 2, cancel + restart recovery now imple
 - PostgreSQL store backend — documented, NOT IMPLEMENTED (JSON store is production within documented limits).
 - Host Executor on real Server A systemd units (allowlist env + unit names) — BLOCKED on owner audit.
 - Semantic memory on real Ollama model, voice models, restic binary — BLOCKED (sandbox egress; Server A install scripts ready).
+
+## Post-audit addendum (2026-12-28, master pass 2 on 2311e76)
+
+- **F / Coding factory:** PR-creation gap CLOSED at implementation level (`githubCreatePull`, approval-gated workspace endpoint, live 403/404 probes, bogus-repo honest error). Status remains PARTIAL solely because no owner-approved *live* PR has been created yet (deliberate — no writes to the owner's real repo without explicit go-ahead).
+- **Auto-heal:** circuit breaker implemented (3 initiations/service/hour, then refuse+audit; `remediationLog` persisted). Status remains PARTIAL (live Server A telemetry pending).
+- **Performance:** first measured load evidence recorded (`scripts/load-probe.mjs`: concurrency 20, 60 read-only requests, 0 errors, p50 12–36ms, sandbox host). Explicitly not a capacity claim.
+- **Voice:** real-WAV honest-error re-verified (both directions, bn); remains PARTIAL/BLOCKED on models.
+- Totals: **283 checks PASS**, TS 0/0 both configs, build PASS. Verified-acceptance accounting unchanged (3/15 = 20%, PARTIALLY COMPLETE).

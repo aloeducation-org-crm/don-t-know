@@ -32,6 +32,8 @@ export interface EvolutionRun { id: string; kind: 'react' | 'plan' | 'tot' | 're
 
 export interface KnowledgeItem { id: string; title: string; source: string; contentHash: string; text: string; tags: string[]; createdAt: string; updatedAt: string }
 
+export interface RemediationLogEntry { service: string; incidentId: string; ts: string }
+
 export interface BrahmaStore {
   version: number;
   conversations: Conversation[];
@@ -49,10 +51,11 @@ export interface BrahmaStore {
   privilegeRequests: PrivilegeRecord[];
   evolutionRuns: EvolutionRun[];
   knowledgeItems: KnowledgeItem[];
+  remediationLog: RemediationLogEntry[];
 }
 
 function empty(): BrahmaStore {
-  return { version: STORE_VERSION, conversations: [], agentTasks: [], devices: [], serverReports: [], customerSessions: [], customerKb: [], backups: [], providerUsage: [], agentConfigs: {}, incidents: [], workspaces: [], selfEditProposals: [], privilegeRequests: [], evolutionRuns: [], knowledgeItems: [] };
+  return { version: STORE_VERSION, conversations: [], agentTasks: [], devices: [], serverReports: [], customerSessions: [], customerKb: [], backups: [], providerUsage: [], agentConfigs: {}, incidents: [], workspaces: [], selfEditProposals: [], privilegeRequests: [], evolutionRuns: [], knowledgeItems: [], remediationLog: [] };
 }
 
 let data: BrahmaStore = empty();
@@ -86,6 +89,7 @@ export function migrate(raw: unknown): BrahmaStore {
     privilegeRequests: Array.isArray(r.privilegeRequests) ? r.privilegeRequests : [],
     evolutionRuns: Array.isArray(r.evolutionRuns) ? r.evolutionRuns : [],
     knowledgeItems: Array.isArray(r.knowledgeItems) ? r.knowledgeItems : [],
+    remediationLog: Array.isArray(r.remediationLog) ? r.remediationLog : [],
     agentConfigs: r.agentConfigs && typeof r.agentConfigs === 'object' ? r.agentConfigs : {},
   };
 }

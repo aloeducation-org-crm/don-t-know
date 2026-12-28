@@ -34,6 +34,10 @@ async function main(): Promise<void> {
   const { issueCapabilityToken } = await import('../server/brahma/securityGateway.ts');
   const { getStore, touch } = await import('../server/brahma/store.ts');
   const { verifyChain } = await import('../server/brahma/audit.ts');
+  const gh = await import('../server/brahma/github.ts');
+  const cw = await import('../server/brahma/codingWorkspace.ts');
+  const sa = await import('../server/brahma/serverAgent.ts');
+  const voice = await import('../server/brahma/voiceServices.ts');
 
   // ---------- Host Executor validation + allowlists ----------
   process.env.HOST_EXECUTOR_SERVICES = 'brahma-testsvc';
@@ -143,6 +147,84 @@ async function main(): Promise<void> {
     const del = know.deleteKnowledgeItem(owner, i1.item!.id);
     check('knowledge: owner delete works', del.ok === true && know.getKnowledgeItem(i1.item!.id) === undefined);
     check('knowledge: stats shape', typeof know.knowledgeStats().items === 'number');
+  }
+
+  // ---------- GitHub PR creation (validation + approval gate; creates NOTHING live) ----------
+  {
+    const badRepo = await gh.githubCreatePull('bad owner', 'repo', { title: 'x', head: 'alo/brahma/a', base: 'main' });
+    check('pr-create: invalid owner/repo refused pre-network', badRepo.ok === false && /Invalid owner\/repo/.test(badRepo.error || ''));
+    const noTitle = await gh.githubCreatePull('aloeducation-org-crm', 'don-t-know', { title: '', head: 'alo/brahma/a', base: 'main' });
+    check('pr-create: empty title refused pre-network', noTitle.ok === false && /title/i.test(noTitle.error || ''));
+    const sameBranch = await gh.githubCreatePull('aloeducation-org-crm', 'don-t-know', { title: 'x', head: 'main', base: 'main' });
+    check('pr-create: head==base refused pre-network', sameBranch.ok === false && /differ/.test(sameBranch.error || ''));
+    // Bogus-repo probe: reaches the real API only to receive an honest 404 (or honest no-token/TLS failure). Creates nothing.
+    const probe = await gh.githubCreatePull('aloeducation-org-crm', 'definitely-not-a-real-repo-brahma-probe', { title: 'brahma probe (must not exist)', head: 'alo/brahma/probe', base: 'main' });
+    check('pr-create: nonexistent repo → honest GitHub error, nothing created', probe.ok === false && /HTTP 404|not configured|request failed/i.test(probe.error || ''), (probe.error || '').slice(0, 160));
+    // Approval gate on the workspace path (seeded record, no clone/network).
+    const store = getStore();
+    const wsId = `ws-pr-probe-${Date.now()}`;
+    store.workspaces.push({ id: wsId, owner: 'aloeducation-org-crm', repo: 'don-t-know', branch: 'main', dir: os.tmpdir(), createdAt: new Date().toISOString(), changes: [] });
+    touch();
+    try {
+      const gated = await cw.createWorkspacePullRequest(wsId, { title: 'probe' }, 'bad-token', () => ({ ok: false, reason: 'no valid approval token (test stub)' }));
+      check('pr-create: workspace PR requires owner approval token (needsApproval, zero API writes)', gated.ok === false && gated.needsApproval === true);
+      const missing = await cw.createWorkspacePullRequest('ws-does-not-exist', { title: 'x' }, 'tok', () => ({ ok: true, reason: '' }));
+      check('pr-create: unknown workspace refused', missing.ok === false && /not found/i.test(missing.error || ''));
+    } finally {
+      const s2 = getStore();
+      const i = s2.workspaces.findIndex((w) => w.id === wsId);
+      if (i >= 0) { s2.workspaces.splice(i, 1); touch(); }
+    }
+  }
+
+  // ---------- Auto-heal circuit breaker ----------
+  {
+    const svc = 'brahma-breaker-probe-svc';
+    const incId = `inc-breaker-${Date.now()}`;
+    const store = getStore();
+    store.incidents.push({ id: incId, ts: new Date().toISOString(), service: svc, state: 'failed', evidence: 'probe', fixProposal: 'probe', status: 'open' });
+    touch();
+    try {
+      const r1 = sa.requestIncidentFix(incId);
+      const r2 = sa.requestIncidentFix(incId);
+      const r3 = sa.requestIncidentFix(incId);
+      check('breaker: first 3 remediation initiations allowed (awaiting-approval)', r1.ok === true && r2.ok === true && r3.ok === true);
+      const st = sa.remediationBreakerStatus(svc);
+      check('breaker: status reports attempts + OPEN at limit', st.attemptsLastHour === 3 && st.breakerOpen === true && st.maxPerHour === 3);
+      const r4 = sa.requestIncidentFix(incId);
+      check('breaker: 4th initiation refused (no restart loop)', r4.ok === false && /circuit breaker open/i.test(r4.error || ''));
+    } finally {
+      const s2 = getStore();
+      s2.incidents = s2.incidents.filter((i) => i.id !== incId);
+      s2.remediationLog = s2.remediationLog.filter((r) => r.service !== svc);
+      touch();
+    }
+  }
+
+  // ---------- Voice: real WAV in, honest service state out ----------
+  {
+    const savedFw = process.env.FASTER_WHISPER_URL;
+    const savedPiper = process.env.PIPER_TTS_URL;
+    delete process.env.FASTER_WHISPER_URL;
+    delete process.env.PIPER_TTS_URL;
+    try {
+      const rate = 8000; const n = 2000;
+      const data = Buffer.alloc(n * 2);
+      for (let i = 0; i < n; i++) data.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 440 * i) / rate) * 8000), i * 2);
+      const header = Buffer.alloc(44);
+      header.write('RIFF', 0); header.writeUInt32LE(36 + data.length, 4); header.write('WAVE', 8);
+      header.write('fmt ', 12); header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22);
+      header.writeUInt32LE(rate, 24); header.writeUInt32LE(rate * 2, 28); header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34);
+      header.write('data', 36); header.writeUInt32LE(data.length, 40);
+      const wavB64 = Buffer.concat([header, data]).toString('base64');
+      const tr = await voice.transcribeAudio(wavB64, 'audio/wav', 'bn');
+      check('voice: real WAV input → honest unconfigured error (no fake transcript)', tr.ok === false && /FASTER_WHISPER_URL not configured/.test(tr.detail), tr.detail.slice(0, 160));
+      const sy = await voice.synthesizeSpeech('সালাম, কেমন আছেন', undefined, 'bn');
+      check('voice: Bangla TTS honest unconfigured (no Bangla-voice claim)', sy.ok === false && /PIPER_TTS_URL not configured/.test(sy.detail), sy.detail.slice(0, 160));
+    } finally {
+      if (savedFw !== undefined) process.env.FASTER_WHISPER_URL = savedFw;
+      if (savedPiper !== undefined) process.env.PIPER_TTS_URL = savedPiper;
+    }
   }
 
   check('audit: chain verifies after master operations', verifyChain().ok === true, JSON.stringify(verifyChain()));

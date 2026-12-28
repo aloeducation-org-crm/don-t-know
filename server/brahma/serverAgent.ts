@@ -139,11 +139,33 @@ export function detectIncidents(telemetry: Record<string, { value: unknown; stat
   return { created, incidents: listIncidents() };
 }
 export function listIncidents() { return [...getStore().incidents].sort((a, b) => b.ts.localeCompare(a.ts)); }
+/** Circuit breaker: max remediation initiations per service per hour (no endless restart loops). */
+export const REMEDIATION_MAX_PER_HOUR = 3;
+const REMEDIATION_WINDOW_MS = 60 * 60 * 1000;
+
+export function remediationBreakerStatus(service: string): { service: string; attemptsLastHour: number; maxPerHour: number; breakerOpen: boolean } {
+  const since = Date.now() - REMEDIATION_WINDOW_MS;
+  const attempts = getStore().remediationLog.filter((r) => r.service === service && new Date(r.ts).getTime() >= since).length;
+  return { service, attemptsLastHour: attempts, maxPerHour: REMEDIATION_MAX_PER_HOUR, breakerOpen: attempts >= REMEDIATION_MAX_PER_HOUR };
+}
+
+function recordRemediationAttempt(service: string, incidentId: string): void {
+  const s = getStore();
+  s.remediationLog.push({ service, incidentId, ts: new Date().toISOString() });
+  if (s.remediationLog.length > 1000) s.remediationLog.splice(0, s.remediationLog.length - 1000);
+}
+
 export function requestIncidentFix(id: string): { ok: boolean; error?: string } {
   const inc = getStore().incidents.find((i) => i.id === id);
   if (!inc) return { ok: false, error: 'Incident not found.' };
+  const breaker = remediationBreakerStatus(inc.service);
+  if (breaker.breakerOpen) {
+    audit('system', 'agent', `autoheal:breaker:${inc.service}`, 'denied', `Circuit breaker OPEN for ${inc.service}: ${breaker.attemptsLastHour} remediation attempt(s) in the last hour (max ${REMEDIATION_MAX_PER_HOUR}). Refusing further fix requests until the window passes — owner investigation required, no restart loop.`);
+    return { ok: false, error: `Circuit breaker open for '${inc.service}': ${breaker.attemptsLastHour} remediation attempt(s) in the last hour (limit ${REMEDIATION_MAX_PER_HOUR}). New fix requests are refused until attempts age out — investigate root cause manually instead of looping restarts.` };
+  }
+  recordRemediationAttempt(inc.service, inc.id);
   inc.status = 'awaiting-approval'; touch();
-  audit('system', 'agent', `autoheal:fix-request:${inc.service}`, 'info', `${inc.id}: owner approval required before any change`);
+  audit('system', 'agent', `autoheal:fix-request:${inc.service}`, 'info', `${inc.id}: owner approval required before any change (attempt ${breaker.attemptsLastHour + 1}/${REMEDIATION_MAX_PER_HOUR} this hour)`);
   return { ok: true };
 }
 export function setIncidentStatus(id: string, status: 'applied-verified' | 'rolled-back'): boolean {

@@ -13,6 +13,7 @@ import { promisify } from 'node:util';
 import { DATA_DIR, getStore, touch, newId, type WorkspaceRecord } from './store.ts';
 import { audit } from './audit.ts';
 import { redactSecrets } from './securityGateway.ts';
+import { githubCreatePull, type CreatedPull } from './github.ts';
 
 const run = promisify(execFile);
 const WS_ROOT = path.join(DATA_DIR, 'workspaces');
@@ -200,5 +201,28 @@ export async function pushWorkspace(id: string, message: string, capabilityToken
   const push = await exec('git', ['push', 'origin', newBranch], ws.dir, gitEnvWithToken(), 120000);
   if (!push.ok) return { ok: false, error: `Push failed: ${push.stderr.slice(0, 500)}` };
   audit('system', 'agent', `coding:push:${ws.repo}`, 'allowed', `branch ${newBranch} (approval token verified)`);
-  return { ok: true, detail: `Pushed branch ${newBranch} to ${ws.owner}/${ws.repo}. Open a PR manually or via GitHub UI — production merge still needs owner review.` };
+  return { ok: true, detail: `Pushed branch ${newBranch} to ${ws.owner}/${ws.repo}. Create the PR via POST /coding/${ws.id}/pull-request (owner approval) or the GitHub UI — production merge still needs owner review.` };
+}
+
+/**
+ * Create a GitHub PR from the pushed `alo/brahma/{wsid}` branch.
+ * Same approval discipline as push: caller previews the capability token,
+ * this function verifies+consumes it (single-use) before any API write.
+ * Merge itself is NEVER performed here — owner reviews/merges on GitHub.
+ */
+export async function createWorkspacePullRequest(id: string, input: { title: string; body?: string; base?: string }, capabilityToken: string, verify: (t: string, a: string) => { ok: boolean; reason: string }): Promise<{ ok: boolean; needsApproval?: boolean; error?: string; detail?: string; pull?: CreatedPull }> {
+  const ws = findWs(id);
+  if (!ws) return { ok: false, error: 'Workspace not found.' };
+  const action = `pull-request:${ws.owner}/${ws.repo}`;
+  const v = verify(capabilityToken, action);
+  if (!v.ok) return { ok: false, needsApproval: true, detail: `PR creation requires owner approval. ${v.reason} Approve via BRAHMA Approvals for action "${action}", then retry with the capability token.` };
+  const head = `alo/brahma/${ws.id}`;
+  const base = String(input.base || ws.branch || 'main').trim();
+  const r = await githubCreatePull(ws.owner, ws.repo, { title: input.title, head, base, body: input.body });
+  if (!r.ok) {
+    audit('system', 'agent', `coding:pr:${ws.repo}`, 'denied', `PR create failed (head ${head} → ${base}): ${(r.error || '').slice(0, 240)}`);
+    return { ok: false, error: r.error };
+  }
+  audit('system', 'agent', `coding:pr:${ws.repo}`, 'allowed', `PR #${r.pull!.number} ${head} → ${base} created (approval token verified; merge remains owner-only on GitHub).`);
+  return { ok: true, detail: `Pull request #${r.pull!.number} created: ${r.pull!.url}`, pull: r.pull };
 }

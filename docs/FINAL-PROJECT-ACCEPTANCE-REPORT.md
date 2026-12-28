@@ -78,3 +78,14 @@ Per §30 groups A–O (15 groups), strict VERIFIED requires full evidence:
 ## Final status: **PARTIALLY COMPLETE** (with BLOCKED production gates)
 
 Not "100% VERIFIED", not "PRODUCTION READY" — those labels are prohibited while mandatory criteria (real provider model, Server A audit/deployment, Server B drill, device acceptance, real OAuth accounts) remain unverified. The codebase is secure, tested (272 checks), type-clean (src + server), build-green, and ready for the owner-gated production stages listed above.
+
+## Addendum — Master pass 2 (2026-12-28, on top of 2311e76)
+
+Starting commit `2311e76` → this commit (see git log). Baseline re-verified: 272 PASS, TS 0/0, build PASS. Final: **283 PASS** (21+16+36+63+40+62+45), TS src+server clean, build PASS.
+
+Movement this pass (evidence-labeled):
+- **Coding §F strengthened (still PARTIAL):** PR creation implemented end-to-end (real GitHub POST, validation, owner-approval gate mirroring push). Live-probed: 404 unknown workspace, 403 needsApproval with real approval id, bogus-repo honest 404. A real PR was intentionally NOT created on the owner's repository without explicit go-ahead — §F stays PARTIAL until an owner-approved live PR exists.
+- **Auto-heal §17/§D strengthened (still PARTIAL):** per-service circuit breaker (3 remediation initiations/hour, then refuse + audit) implemented and tested; live Server A telemetry still pending.
+- **Voice §L (still PARTIAL):** real WAV generation + honest unconfigured-service errors re-verified (bn input/output paths honest; no model, no claim).
+- **Performance §24 (evidence added, not a claim):** `scripts/load-probe.mjs` — sandbox concurrency-20 probe: 60 read-only requests, 0 errors, p50 12–36ms. Sandbox numbers only; production capacity remains unclaimed/untested.
+- **Verified acceptance unchanged: 3/15 groups = 20%** (A Repository, E Self-Evolution, K Customer Isolation). Status remains **PARTIALLY COMPLETE** with BLOCKED production gates (Server A audit/deploy, Server B drill, models, devices, real credentials). No prior PASS regressed; nothing deployed.

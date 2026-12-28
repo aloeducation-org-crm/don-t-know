@@ -112,6 +112,48 @@ export async function githubPulls(owner: string, repo: string, state = 'open'): 
   return { ok: true, pulls: asArr(r.data).map((p) => ({ number: Number(p.number || 0), title: String(p.title || ''), state: String(p.state || ''), head: String((p.head as GhObj)?.ref || ''), base: String((p.base as GhObj)?.ref || ''), user: String((p.user as GhObj)?.login || ''), created: String(p.created_at || ''), url: String(p.html_url || '') })) };
 }
 
+async function ghJson(method: 'POST' | 'PUT' | 'PATCH', path: string, body: Record<string, unknown>): Promise<{ ok: boolean; status: number; data: unknown; error?: string }> {
+  const t = token();
+  if (!t) return { ok: false, status: 0, data: null, error: 'GITHUB_TOKEN not configured on server. Set it in Settings > Secrets / systemd-creds (0600).' };
+  try {
+    const r = await fetch(`${API}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${t}`, Accept: 'application/vnd.github+json', 'User-Agent': 'ALO-Brahma-GitHub', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(20000),
+    });
+    const text = await r.text();
+    let data: unknown = text;
+    try { data = JSON.parse(text); } catch { /* keep text */ }
+    return { ok: r.ok, status: r.status, data, error: r.ok ? undefined : `GitHub HTTP ${r.status}: ${text.slice(0, 300)}` };
+  } catch (e) {
+    return { ok: false, status: 0, data: null, error: `GitHub request failed: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
+export interface CreatedPull { number: number; title: string; state: string; url: string; head: string; base: string }
+
+/**
+ * Create a pull request (real API write). Callers MUST gate this behind
+ * owner approval (coding workspace does). Validation refuses before any
+ * network call; GitHub errors (404/422/permissions) are surfaced verbatim.
+ */
+export async function githubCreatePull(owner: string, repo: string, input: { title: string; head: string; base: string; body?: string }): Promise<{ ok: boolean; pull?: CreatedPull; error?: string }> {
+  if (!validRepo(owner, repo)) return { ok: false, error: 'Invalid owner/repo format.' };
+  const title = String(input.title || '').trim();
+  const head = String(input.head || '').trim();
+  const base = String(input.base || '').trim();
+  if (!title) return { ok: false, error: 'PR title required.' };
+  if (title.length > 256) return { ok: false, error: 'PR title too long (max 256 chars).' };
+  if (!head || !base) return { ok: false, error: 'PR head and base branches required.' };
+  if (head === base) return { ok: false, error: 'PR head and base must differ.' };
+  if (!/^[a-zA-Z0-9._/-]{1,200}$/.test(head) || !/^[a-zA-Z0-9._/-]{1,200}$/.test(base)) return { ok: false, error: 'Invalid branch name characters.' };
+  const r = await ghJson('POST', `/repos/${owner}/${repo}/pulls`, { title, head, base, body: String(input.body || '').slice(0, 8000) });
+  if (!r.ok || typeof r.data !== 'object' || r.data === null) return { ok: false, error: r.error || 'GitHub PR creation failed without detail.' };
+  const p = r.data as GhObj;
+  return { ok: true, pull: { number: Number(p.number || 0), title: String(p.title || title), state: String(p.state || 'open'), url: String(p.html_url || ''), head: String((p.head as GhObj)?.ref || head), base: String((p.base as GhObj)?.ref || base) } };
+}
+
 export async function githubIssues(owner: string, repo: string): Promise<{ ok: boolean; issues?: Array<{ number: number; title: string; state: string; user: string; labels: string[]; isPR: boolean; created: string; url: string }>; error?: string }> {
   if (!validRepo(owner, repo)) return { ok: false, error: 'Invalid owner/repo format.' };
   const r = await gh(`/repos/${owner}/${repo}/issues?per_page=20&sort=created&direction=desc`);
