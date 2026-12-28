@@ -17,6 +17,7 @@ import type { KnowledgeItem } from './store.ts';
 import { looksLikeSecret } from './memoryEngine.ts';
 import { scanPromptInjection, redactSecrets } from './securityGateway.ts';
 import { extractDocument } from './documents.ts';
+import { indexDocument, removeDocumentChunks } from './rag.ts';
 import type { BrahmaIdentity } from './types.ts';
 
 const MAX_ITEMS = 200;
@@ -57,8 +58,14 @@ export function ingestKnowledge(identity: BrahmaIdentity, input: { title: string
   };
   const store = getStore();
   store.knowledgeItems.push(item);
-  if (store.knowledgeItems.length > MAX_ITEMS) store.knowledgeItems.splice(0, store.knowledgeItems.length - MAX_ITEMS);
+  if (store.knowledgeItems.length > MAX_ITEMS) {
+    const evicted = store.knowledgeItems.splice(0, store.knowledgeItems.length - MAX_ITEMS);
+    for (const ev of evicted) removeDocumentChunks('owner', ev.id);
+  }
   touch();
+  // Production RAG: index chunks into the owner namespace (lexical immediately;
+  // embeddings are added by reindex when an embedding provider is configured).
+  void indexDocument({ namespace: 'owner', docId: item.id, title, source, text, tags: item.tags, embed: false }).catch(() => undefined);
   audit(identity.id, identity.role, 'knowledge:ingest', 'allowed', `Ingested "${title}" (${text.length} chars, source=${source})${inj.blocked ? ' — injection-like patterns flagged as data' : ''}.`);
   return { ok: true, deduped: false, item: meta(item) };
 }
@@ -104,6 +111,7 @@ export function deleteKnowledgeItem(identity: BrahmaIdentity, id: string): { ok:
   const idx = store.knowledgeItems.findIndex((k) => k.id === id);
   if (idx < 0) return { ok: false, error: 'Knowledge item not found.' };
   const [removed] = store.knowledgeItems.splice(idx, 1);
+  removeDocumentChunks('owner', removed.id);
   touch();
   audit(identity.id, identity.role, 'knowledge:delete', 'allowed', `Deleted knowledge item ${removed.id} ("${removed.title}").`);
   return { ok: true };

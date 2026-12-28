@@ -8,6 +8,7 @@
 import { getStore, touch, newId } from './store.ts';
 import { scanPromptInjection, redactSecrets } from './securityGateway.ts';
 import { audit } from './audit.ts';
+import { retrieveRag } from './rag.ts';
 
 const OWNER_DATA_PATTERNS: { re: RegExp; reason: string }[] = [
   { re: /owner|alamin'?s\s+(memory|private|personal|server|password|token)/i, reason: 'Owner-data request refused.' },
@@ -74,6 +75,22 @@ export async function customerReply(sessionId: string | undefined, text: string,
   }
   const kb = kbAnswer(text);
   let answer: string;
+  if (kb) answer = kb;
+  else {
+    // Multi-tenant RAG: customer namespace ONLY (hardcoded server-side —
+    // owner chunks are unreachable from this module by construction).
+    const ret = await retrieveRag({ query: text, namespace: 'customer', limit: 2 }).catch(() => null);
+    const ragHit = ret && ret.hits.length ? ret.hits[0] : null;
+    if (ragHit) answer = redactSecrets(ragHit.snippet).slice(0, 600);
+    else answer = ''; // falls through to restricted-generation branch below via marker
+    if (ragHit) {
+      session.messages.push({ ts: new Date().toISOString(), role: 'assistant', text: answer });
+      session.messages = session.messages.slice(-100);
+      touch();
+      audit(session.id, 'guest', 'customer:rag', 'info', `source=customer-namespace hits=${ret!.hits.length} mode=${ret!.mode}`);
+      return { ok: true, refused: false, sessionId: session.id, answer, source: 'customer-rag-retrieval' };
+    }
+  }
   if (kb) answer = kb;
   else if (process.env.GEMINI_API_KEY?.trim()) {
     // Restricted generation: KB is the ONLY knowledge; no tools, no owner context.

@@ -34,6 +34,28 @@ export interface KnowledgeItem { id: string; title: string; source: string; cont
 
 export interface RemediationLogEntry { service: string; incidentId: string; ts: string }
 
+/** Production RAG (2026-12-28): persistent chunk/vector index + ingestion jobs.
+ *  Additive-only sections: older store files migrate with empty defaults.
+ *  `namespace` is the hard tenant boundary: owner chunks are NEVER visible to
+ *  customer retrieval and vice-versa (enforced in rag.ts, not in callers). */
+export interface RagChunk {
+  id: string; namespace: 'owner' | 'customer'; tenantId: string;
+  docId: string; title: string; source: string; chunkIndex: number;
+  text: string; contentHash: string; tags: string[]; version: number;
+  embedding?: number[]; embedModel?: string;
+  createdAt: string; updatedAt: string;
+}
+
+export interface IngestionJob {
+  id: string; kind: 'text' | 'document'; namespace: 'owner' | 'customer'; tenantId: string;
+  title: string; source: string; fileName?: string; tags: string[];
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'dead';
+  attempts: number; maxAttempts: number; progress: number;
+  error?: string; docId?: string; deduped?: boolean; note?: string;
+  payloadText?: string; payloadBase64?: string;
+  createdAt: string; updatedAt: string; startedAt?: string; finishedAt?: string;
+}
+
 export interface BrahmaStore {
   version: number;
   conversations: Conversation[];
@@ -52,10 +74,12 @@ export interface BrahmaStore {
   evolutionRuns: EvolutionRun[];
   knowledgeItems: KnowledgeItem[];
   remediationLog: RemediationLogEntry[];
+  ragChunks: RagChunk[];
+  ingestionJobs: IngestionJob[];
 }
 
 function empty(): BrahmaStore {
-  return { version: STORE_VERSION, conversations: [], agentTasks: [], devices: [], serverReports: [], customerSessions: [], customerKb: [], backups: [], providerUsage: [], agentConfigs: {}, incidents: [], workspaces: [], selfEditProposals: [], privilegeRequests: [], evolutionRuns: [], knowledgeItems: [], remediationLog: [] };
+  return { version: STORE_VERSION, conversations: [], agentTasks: [], devices: [], serverReports: [], customerSessions: [], customerKb: [], backups: [], providerUsage: [], agentConfigs: {}, incidents: [], workspaces: [], selfEditProposals: [], privilegeRequests: [], evolutionRuns: [], knowledgeItems: [], remediationLog: [], ragChunks: [], ingestionJobs: [] };
 }
 
 let data: BrahmaStore = empty();
@@ -90,6 +114,8 @@ export function migrate(raw: unknown): BrahmaStore {
     evolutionRuns: Array.isArray(r.evolutionRuns) ? r.evolutionRuns : [],
     knowledgeItems: Array.isArray(r.knowledgeItems) ? r.knowledgeItems : [],
     remediationLog: Array.isArray(r.remediationLog) ? r.remediationLog : [],
+    ragChunks: Array.isArray(r.ragChunks) ? r.ragChunks : [],
+    ingestionJobs: Array.isArray(r.ingestionJobs) ? r.ingestionJobs : [],
     agentConfigs: r.agentConfigs && typeof r.agentConfigs === 'object' ? r.agentConfigs : {},
   };
 }

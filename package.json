@@ -16,7 +16,8 @@
     "test:brahma:production": "tsx tests/brahma-production.test.ts",
     "test:brahma:extensions": "tsx tests/brahma-extensions.test.ts",
     "test:brahma:evolution": "tsx tests/brahma-evolution.test.ts",
-    "test:brahma:master": "tsx tests/brahma-master.test.ts"
+    "test:brahma:master": "tsx tests/brahma-master.test.ts",
+    "test:brahma:rag": "tsx tests/brahma-rag.test.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-simd-compat": "^0.19.3",

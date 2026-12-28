@@ -127,6 +127,21 @@ export async function extractDocument(fileName: string, buffer: Buffer, opts: { 
   const ext = path.extname(fileName).toLowerCase();
   const scan = (text: string) => scanPromptInjection(text).blocked;
   try {
+    if (['.html', '.htm'].includes(ext)) {
+      // Real HTML→text: drop script/style, strip tags, decode common entities.
+      const raw = buffer.toString('utf-8').slice(0, 120000);
+      const text = raw
+        .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim().slice(0, 60000);
+      return { ok: text.length > 0, kind: 'html', text, meta: { bytes: buffer.length, chars: text.length, engine: 'html-strip' }, injectionBlocked: scan(text), error: text ? undefined : 'No text content found in HTML.' };
+    }
+    if (['.mp4', '.mov', '.webm', '.mkv'].includes(ext)) {
+      // Video modality: metadata-only honesty. Transcription requires the
+      // ASR service (FASTER_WHISPER_URL) — never fabricate a transcript.
+      return { ok: false, kind: 'video', text: '', meta: { bytes: buffer.length, transcript: false }, injectionBlocked: false, error: 'Video transcript unavailable: no ASR service configured (set FASTER_WHISPER_URL on Server A) and no local media probe in this runtime. File NOT ingested as text.' };
+    }
     if (['.txt', '.md', '.csv', '.json', '.log'].includes(ext)) {
       const text = buffer.toString('utf-8').slice(0, 60000);
       const meta: Record<string, unknown> = { bytes: buffer.length, chars: text.length };
@@ -168,7 +183,7 @@ export async function extractDocument(fileName: string, buffer: Buffer, opts: { 
       const out = await ocrImage(buffer, { langs: opts.ocrLangs && opts.ocrLangs.length ? opts.ocrLangs : ['eng'] });
       return { ok: out.ok, kind: 'image-ocr', text: out.text, meta: { bytes: buffer.length, engine: out.engine, langs: out.langs, confidence: out.confidence }, injectionBlocked: scan(out.text), error: out.error };
     }
-    return { ok: false, kind: ext || 'unknown', text: '', meta: {}, injectionBlocked: false, error: `Unsupported format '${ext}'. Supported: txt, md, csv, json, docx, xlsx, pptx, pdf (text layer), png/jpg/webp/bmp (OCR when tessdata provisioned).` };
+    return { ok: false, kind: ext || 'unknown', text: '', meta: {}, injectionBlocked: false, error: `Unsupported format '${ext}'. Supported: txt, md, csv, json, html, docx, xlsx, pptx, pdf (text layer), png/jpg/webp/bmp (OCR when tessdata provisioned). Video: transcript BLOCKED until ASR configured.` };
   } catch (e) {
     return { ok: false, kind: ext, text: '', meta: {}, injectionBlocked: false, error: e instanceof Error ? e.message : String(e) };
   }

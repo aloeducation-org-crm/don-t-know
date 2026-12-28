@@ -44,6 +44,7 @@ import { revokeCapabilityToken } from './securityGateway.ts';
 import { runReAct, executePlan, exploreCandidates, selfRefineText, selfRefineCode, evolveSkill, recallLessons, proposeSelfEdit, listSelfEditProposals, applySelfEdit, rejectSelfEdit, requestPrivilege, listPrivilegeRequests, executePrivileged, agentCard, evolutionMetrics } from './evolution.ts';
 import { ingestKnowledge, ingestKnowledgeDocument, searchKnowledge, listKnowledge, deleteKnowledgeItem, exportKnowledge, knowledgeStats } from './knowledge.ts';
 import { hostExecutorSummary } from './hostExecutor.ts';
+import { retrieveRag, ragAnswer, enqueueIngestion, listIngestionJobs, retryIngestionJob, recoverIngestionJobs, reindexEmbeddings, evaluateRetrieval, ragStats, ingestionWorkerStatus, removeDocumentChunks, indexDocument, backfillIndexes } from './rag.ts';
 
 function id(req: Request): BrahmaIdentity { return resolveIdentity(req); }
 function denyWrite(identity: BrahmaIdentity, res: Response): boolean {
@@ -408,6 +409,8 @@ export function createBrahmaRouter(): Router {
     const item = { id: newId('kb'), question: String(req.body?.question || '').slice(0, 200), answer: String(req.body?.answer || '').slice(0, 2000), updatedAt: new Date().toISOString() };
     if (!item.question || !item.answer) { res.status(400).json({ ok: false, error: 'question + answer required' }); return; }
     s.customerKb = [item, ...s.customerKb].slice(0, 200); touch();
+    // Multi-tenant RAG: index into the CUSTOMER namespace only.
+    void indexDocument({ namespace: 'customer', docId: item.id, title: item.question, source: 'customer-kb', text: `Q: ${item.question}\nA: ${item.answer}`, embed: false }).catch(() => undefined);
     audit(identity.id, identity.role, 'customer:kb:add', 'allowed', item.question);
     res.status(201).json({ ok: true, item });
   });
@@ -829,6 +832,67 @@ export function createBrahmaRouter(): Router {
     res.json({ ok: true, ...exportKnowledge() });
   });
   r.get('/host/executor/ops', (_req, res) => res.json({ ok: true, ...hostExecutorSummary() }));
+
+  // ===== Production RAG (owner namespace; customer namespace is server-side only) =====
+  const denyRagGuest = (identity: BrahmaIdentity, res: Response): boolean => {
+    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'RAG is owner-private. Owner/operator token required.' }); return true; }
+    return false;
+  };
+  try { recoverIngestionJobs(); } catch { /* boot recovery must never block startup */ }
+  void backfillIndexes().catch(() => undefined);
+  r.get('/rag/stats', (req, res) => { const identity = id(req); if (denyRagGuest(identity, res)) return; res.json({ ok: true, stats: ragStats(), worker: ingestionWorkerStatus().worker }); });
+  r.post('/rag/search', async (req, res) => {
+    const identity = id(req); if (denyRagGuest(identity, res)) return;
+    if (rateLimited(`rag-search:${identity.id}`, 30, 60_000)) { res.status(429).json({ ok: false, error: 'Rate limit exceeded (30/min).' }); return; }
+    const out = await retrieveRag({ query: String(req.body?.query || ''), namespace: 'owner', limit: Number(req.body?.limit || 8), tags: Array.isArray(req.body?.tags) ? req.body.tags.map(String) : undefined, source: req.body?.source ? String(req.body.source) : undefined, docId: req.body?.docId ? String(req.body.docId) : undefined });
+    audit(identity.id, identity.role, 'rag:search', 'info', `mode=${out.mode} hits=${out.hits.length}`);
+    res.json({ ok: true, ...out });
+  });
+  r.post('/rag/answer', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    if (rateLimited(`rag-answer:${identity.id}`, 20, 60_000)) { res.status(429).json({ ok: false, error: 'Rate limit exceeded (20/min).' }); return; }
+    const out = await ragAnswer(identity, String(req.body?.question || req.body?.query || '').slice(0, 4000), { namespace: 'owner', mode: req.body?.mode, dataClass: req.body?.dataClass, limit: req.body?.limit ? Number(req.body.limit) : undefined, tags: Array.isArray(req.body?.tags) ? req.body.tags.map(String) : undefined });
+    res.status(out.ok ? 200 : 400).json(out);
+  });
+  r.post('/rag/ingest', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = await enqueueIngestion(identity, { kind: 'text', title: String(req.body?.title || ''), source: String(req.body?.source || 'rag-api'), text: String(req.body?.text || ''), tags: Array.isArray(req.body?.tags) ? req.body.tags.map(String) : undefined });
+    res.status(out.ok ? 201 : 400).json({ ok: out.ok, error: out.error, job: out.job });
+  });
+  r.post('/rag/ingest-document', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const b64 = String(req.body?.base64 || '');
+    if (!b64) { res.status(400).json({ ok: false, error: 'base64 file content required' }); return; }
+    if (b64.length > 4_000_000) { res.status(413).json({ ok: false, error: 'document too large for async ingestion (max ~3MB encoded); use /knowledge/ingest-document' }); return; }
+    const out = await enqueueIngestion(identity, { kind: 'document', title: String(req.body?.title || ''), source: String(req.body?.source || 'rag-upload'), fileName: String(req.body?.fileName || 'upload.txt'), base64: b64, tags: Array.isArray(req.body?.tags) ? req.body.tags.map(String) : undefined });
+    res.status(out.ok ? 201 : 400).json({ ok: out.ok, error: out.error, job: out.job });
+  });
+  r.get('/rag/jobs', (req, res) => { const identity = id(req); if (denyRagGuest(identity, res)) return; res.json({ ok: true, jobs: listIngestionJobs(Number(req.query.limit || 50)), worker: ingestionWorkerStatus() }); });
+  r.post('/rag/jobs/:jid/retry', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = await retryIngestionJob(identity, String(req.params.jid));
+    res.status(out.ok ? 200 : 400).json({ ok: out.ok, error: out.error, job: out.job });
+  });
+  r.post('/rag/reindex', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = await reindexEmbeddings('owner', Number(req.body?.limit || 200));
+    audit(identity.id, identity.role, 'rag:reindex', 'info', JSON.stringify(out));
+    res.json({ ok: true, ...out, note: out.model ? 'Embeddings written for previously lexical-only chunks.' : 'No embedding provider responded — chunks remain honestly lexical.' });
+  });
+  r.post('/rag/evaluate', async (req, res) => {
+    const identity = id(req); if (denyRagGuest(identity, res)) return;
+    const cases = Array.isArray(req.body?.cases) ? req.body.cases.map((c: { query?: string; expectedDocIds?: string[]; expectedAny?: boolean }) => ({ query: String(c.query || ''), expectedDocIds: Array.isArray(c.expectedDocIds) ? c.expectedDocIds.map(String) : undefined, expectedAny: !!c.expectedAny })) : [];
+    const out = await evaluateRetrieval(cases, { namespace: 'owner', limit: Number(req.body?.limit || 5) });
+    audit(identity.id, identity.role, 'rag:evaluate', 'info', `cases=${out.evaluated} precision=${out.precisionAtK} recall=${out.recallAtK}`);
+    res.json({ ok: true, ...out });
+  });
+  r.delete('/rag/documents/:docId', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    if (identity.role !== 'owner') { res.status(403).json({ ok: false, error: 'RAG document delete requires owner.' }); return; }
+    const removed = removeDocumentChunks('owner', String(req.params.docId));
+    audit(identity.id, identity.role, 'rag:document:delete', 'allowed', `docId=${req.params.docId} chunks=${removed}`);
+    res.json({ ok: true, removed });
+  });
 
   r.get('/agent-card', (req, res) => res.json(agentCard(`${req.protocol}://${req.get('host')}`)));
 

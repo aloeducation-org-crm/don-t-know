@@ -149,3 +149,19 @@ Baseline: 283 checks PASS at b4b60c9. Owner-supplied repos fetched and evaluated
 - **Live self-edit demo via real API**: full propose→staged-check→approval→token→apply→verify→revert cycle on `docs/SELF-EVOLUTION.md`; file byte-identical afterwards (proposal/approval IDs in SELF-EVOLUTION.md). One real bug caught by server tsc during this work (`model` TDZ shadowing in testProvider) and fixed.
 
 Tests: +9 master gateway checks → **292 total PASS**. TS clean both configs. Acceptance unchanged: PARTIALLY COMPLETE, verified 3/15 (20%). Still BLOCKED: real gateway/AI model installs, Server A/B gates, devices, real OAuth creds.
+
+## Production RAG pass (2026-12-28, on top of 224001b)
+
+Owner master prompt (Production-First RAG roadmap 01–17) executed additively — no existing module replaced or deleted; baseline re-verified (224001b, 292 PASS) before changes.
+
+- **New `server/brahma/rag.ts`**: paragraph/sentence chunking with overlap; persistent chunk index in unified store (`ragChunks`, additive — existing files migrate with empties); BM25 lexical always + cosine over REAL Ollama embeddings only when a provider responds (mode honestly `lexical` otherwise — stub-contract tested hybrid); metadata/tag/source/doc filtering; heuristic reranker (documented); deterministic query rewriting (stopwords + bn/en synonyms, expansions reported); grounded generation with `[n]` citations, context cap, routed provider fallback, labeled extractive degrade when no LLM reachable; insufficient-evidence refusal (no fabrication).
+- **Tenant isolation:** `namespace` (owner/customer) enforced inside retrieval; customer chat now retrieves only the customer namespace; knowledge delete/eviction purges chunks; customer KB posts index into customer namespace; boot backfill indexes pre-RAG content (live smoke found 2 pre-existing owner chunks).
+- **Ingestion workers (§17):** persisted jobs (`ingestionJobs`) with progress, attempts, dead-letter after max attempts, honest retry refusal for dead jobs, boot recovery requeue (restart-simulated in tests), worker status endpoint. Text ≤120k chars, documents ≤~3MB encoded async (larger via sync knowledge route).
+- **Evaluation (§12):** `POST /rag/evaluate` computes precision@k/recall@k/hit-rate/latency live; empty cases → honest zeros.
+- **Documents:** NEW real HTML→text extraction (script/style stripped); video ingestion now returns explicit BLOCKED (no ASR configured — no fabricated transcripts).
+- **API/UI:** 8 routes under `/rag/*` (token-gated writes, guest 401 token-mode, rate-limited search/answer); dashboard card 8m wired to real APIs; branding updated to **ALO AI Assistant · ALO LABS** (browser title/og, dashboard intro) with internal `ALO BRAHMA` identifiers retained.
+- **NeMo Guardrails (§14B):** evaluated, NOT integrated — native gateway already provides input/output/tool/conversation rails; a second Python policy system would duplicate controls and mismatch the single-process Node host. Rationale + revisit triggers: `docs/NEMO-GUARDRAILS-EVALUATION.md`.
+
+**Verification:** new `tests/brahma-rag.test.ts` **47 PASS**; full regression **339 PASS, 0 failed** (21+16+36+63+40+62+54+47); TS 0/0 both configs; build PASS. Live smoke: ingest job completed → lexical search hit → grounded extractive answer cited → eval precision/recall computed → /chat citations → guest 401 → customer chat NO_LEAK.
+
+**Honest status:** capability map in `docs/PRODUCTION-RAG-AUDIT.md`. Overall acceptance unchanged — **PARTIALLY COMPLETE, verified 3/15 (20%)**. Real LLM/semantic/ASR/pgvector/Server-A-B items remain owner/install-gated BLOCKED aspects; nothing deployed to production.

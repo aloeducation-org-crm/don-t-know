@@ -18,3 +18,15 @@ Auth: header x-brahma-token or Authorization: Bearer <BRAHMA_OWNER_TOKEN>. Guest
 - GET /backup/status · POST /backup/snapshot · POST /backup/verify-restore
 - Customer (no owner token): GET /customer/status|kb · POST /customer/chat · POST /customer/kb (owner)
 Legacy preserved: /api/assistant /api/tts /api/mcp/* /api/memory|tasks|skills/forge|vision/analyze|hardware/*|models (zaraCapabilities).
+
+## Production RAG (2026-12-28)
+- `GET /rag/stats` — chunk counts by namespace, embedded count/models, job counts (guest 401 in token mode).
+- `POST /rag/search` `{query, limit?, tags?, source?, docId?}` — BM25 (+real embeddings when configured; `mode` honest), citations, rewritten query + expansions. Rate-limited 30/min.
+- `POST /rag/answer` `{question, mode?, dataClass?, limit?, tags?}` — grounded answer with `[n]` citations; insufficient evidence → 400 honest refusal. Rate-limited 20/min.
+- `POST /rag/ingest` `{title, text, source?, tags?}` — enqueue async text ingestion job (persisted, survives restart).
+- `POST /rag/ingest-document` `{title, fileName, base64, source?, tags?}` — async document ingestion (≤~3MB encoded; larger via `/knowledge/ingest-document`).
+- `GET /rag/jobs` — job list + worker status. `POST /rag/jobs/:jid/retry` — retry (dead-letter jobs refused honestly).
+- `POST /rag/reindex` — compute embeddings for lexical-only chunks when a provider is available.
+- `POST /rag/evaluate` `{cases:[{query, expectedDocIds?, expectedAny?}]}` — live precision@k/recall@k/latency.
+- `DELETE /rag/documents/:docId` — owner only; purges chunks.
+All writes owner/operator-token gated. Customer namespace is never client-selectable.

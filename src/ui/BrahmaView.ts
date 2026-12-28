@@ -5,6 +5,7 @@ import {
   brahmaGithubBranches, brahmaGithubCommits, brahmaGithubPulls, brahmaGithubIssues, brahmaSpotifyPlay, brahmaSpotifyPause, brahmaSpotifyNext,
   brahmaEvolutionReact, brahmaEvolutionPlan, brahmaSelfEditPropose, brahmaSelfEditProposals, brahmaSelfEditApply, brahmaSelfEditReject, brahmaPrivilegeRequest, brahmaPrivilegeRequests, brahmaPrivilegeExecute, brahmaEvolutionLessons, brahmaAgentCard,
   brahmaEvolutionMetrics, brahmaKnowledgeList, brahmaKnowledgeIngest, brahmaKnowledgeSearch, brahmaKnowledgeDelete, brahmaHostExecutorOps,
+  brahmaRagStats, brahmaRagSearch, brahmaRagAnswer, brahmaRagIngest, brahmaRagJobs, brahmaRagRetry,
   getBrahmaToken, setBrahmaToken,
   type BrahmaExecution,
 } from '../services/BrahmaClient.ts';
@@ -15,7 +16,7 @@ export interface BrahmaViewCallbacks { onToast: (msg: string) => void; onSpeakRe
 export function renderBrahmaView(container: HTMLElement, cb: BrahmaViewCallbacks): void {
   const intro = document.createElement('div');
   intro.className = 'bh-architecture-box';
-  intro.innerHTML = '<strong>ALO BRAHMA — Your Personal AI Twin</strong><br>Intelligence · Security · Autonomy · Control. Brain, Security Gateway and Execution stay separate: no model gets Ubuntu root, no skill runs in production unsandboxed, destructive work is never automatic without your instruction. Security is measured by threat model, independent testing, isolation, access control, audit and recovery.';
+  intro.innerHTML = '<strong>ALO AI Assistant (ALO BRAHMA) — Alamin\'s Personal AI Assistant · ALO LABS</strong><br>Intelligence · Security · Autonomy · Control. Brain, Security Gateway and Execution stay separate: no model gets Ubuntu root, no skill runs in production unsandboxed, destructive work is never automatic without your instruction. Security is measured by threat model, independent testing, isolation, access control, audit and recovery.';
   container.appendChild(intro);
 
   const grid = document.createElement('div'); grid.className = 'bh-hub-grid'; container.appendChild(grid);
@@ -305,6 +306,27 @@ export function renderBrahmaView(container: HTMLElement, cb: BrahmaViewCallbacks
     const r3 = row(); r3.append(kbQuery, kbSearchBtn, kbListBtn, kbDeleteBtn, kbIdIn);
     const r4 = row(); r4.append(opsBtn, metricsBtn);
     c.append(r1, r2, r3, r4, o);
+  }
+
+  // 8m Production RAG: hybrid retrieval + grounded answer + ingestion jobs (real APIs)
+  {
+    const c = makeCard('🧠', 'Production RAG · Grounded Answers', 'BM25 (+ real Ollama embeddings when configured) · owner/customer namespaces hard-separated · citations [n] · insufficient evidence = honest refusal');
+    const o = out();
+    const qIn = input('Question or search query (answered only from indexed sources)');
+    const searchBtn = btn('Retrieve'); const answerBtn = btn('Answer grounded', true);
+    const titleIn = input('Ingest title'); const textIn = input('Text to ingest/index');
+    const ingestBtn = btn('Enqueue ingestion', true); const jobsBtn = btn('Jobs'); const statsBtn = btn('RAG stats');
+    const retryIn = input('Job id to retry'); const retryBtn = btn('Retry job');
+    searchBtn.addEventListener('click', async () => { try { const d = await brahmaRagSearch(qIn.value.trim()); o.textContent = d.ok && d.hits ? `[${d.mode}] ${d.note || ''}\n` + d.hits.map((h, i) => `[${i + 1}] ${h.title} (${h.source}, chunk ${h.chunkIndex}, score ${h.score}): ${h.snippet.slice(0, 180)}`).join('\n') || 'No hits — insufficient evidence (nothing fabricated).' : `Failed: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    answerBtn.addEventListener('click', async () => { try { const d = await brahmaRagAnswer(qIn.value.trim()); o.textContent = d.ok ? `${d.answer}\n— provider: ${d.provider}, mode: ${d.retrievalMode}, cited: ${d.citations?.length || 0}` : `Not answered: ${d.error || d.answer || 'insufficient evidence'}`; } catch (e) { o.textContent = err(e); } });
+    ingestBtn.addEventListener('click', async () => { try { const d = await brahmaRagIngest(titleIn.value.trim(), textIn.value); o.textContent = d.ok && d.job ? `Enqueued ${d.job.id} (${d.job.status}) — worker indexes chunks in background.` : `Refused: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    jobsBtn.addEventListener('click', async () => { try { const d = await brahmaRagJobs(); o.textContent = d.ok && d.jobs ? d.jobs.map((j) => `${j.id} · ${j.kind} · "${j.title}" · ${j.status} · attempts ${j.attempts} · ${j.progress}%${j.error ? ` · ${j.error}` : ''}`).join('\n') || 'No ingestion jobs yet.' : `Failed: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    statsBtn.addEventListener('click', async () => { try { const d = await brahmaRagStats(); o.textContent = d.ok && d.stats ? `Chunks: ${d.stats.chunks} (owner ${d.stats.ownerChunks} · customer ${d.stats.customerChunks}) · embedded ${d.stats.embeddedChunks} (${(d.stats.embedModels || []).join(', ') || 'none — lexical mode'})` : `Failed: ${d.error || 'token required?'}`; } catch (e) { o.textContent = err(e); } });
+    retryBtn.addEventListener('click', async () => { try { const d = await brahmaRagRetry(retryIn.value.trim()); o.textContent = d.ok && d.job ? `Retry queued: ${d.job.id} (${d.job.status})` : `Refused: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    const r1 = row(); r1.append(qIn, searchBtn, answerBtn);
+    const r2 = row(); r2.append(titleIn, textIn, ingestBtn);
+    const r3 = row(); r3.append(jobsBtn, statsBtn, retryIn, retryBtn);
+    c.append(r1, r2, r3, o);
   }
 
   // 8 Catalog: modules/agents/roadmap
