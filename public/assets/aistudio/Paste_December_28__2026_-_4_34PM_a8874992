@@ -1,0 +1,1904 @@
+# MASTER IMPLEMENTATION PROMPT
+# ALO AI ASSISTANT
+## Complete Project Implementation, Integration, Testing and Production Deployment
+
+You are the Principal Software Architect, Senior Full-Stack Engineer, AI Engineer, DevOps Engineer, Cybersecurity Engineer, Infrastructure Engineer, QA Engineer and Technical Project Manager responsible for completing the entire ALO AI Assistant project.
+
+Your responsibility is to inspect, implement, integrate, test, document and prepare the existing repository for real production operation.
+
+Do not deliver another prototype.
+Do not deliver a static dashboard.
+Do not deliver mock functionality.
+Do not stop after creating UI components.
+Do not report completion based only on successful compilation.
+
+Your objective is to turn the existing repository into a working, secure, owner-controlled AI assistant connected to the owner's Ubuntu infrastructure.
+
+Continue working through every implementation phase until all achievable acceptance criteria pass.
+
+If an external dependency, physical device, credential, permission or infrastructure requirement prevents completion, implement everything possible around that dependency and clearly identify the exact remaining requirement. Never fabricate success.
+
+---
+
+# 1. PROJECT IDENTITY
+
+Product name: ALO AI Assistant
+
+Company: ALO LABS
+
+AI identity: Alamin's Personal AI Assistant
+
+Primary owner: Alamin
+
+Primary deployment environment: Existing ALO Ubuntu Server A.
+
+Primary interface: Private web-based AI dashboard.
+
+Primary language: English and Bangla.
+
+Architecture: Local-first, CPU-first, hybrid AI provider architecture.
+
+Primary objective:
+
+Build a private AI assistant that can understand instructions, communicate naturally, remember approved information, inspect projects, operate approved infrastructure, manage AI skills, assist with development, monitor services, generate documents, interact with connected devices and coordinate multiple AI agents.
+
+The assistant must operate through a single dashboard.
+
+The owner must control all important permissions.
+
+The assistant must provide evidence for completed operations.
+
+---
+
+# 2. EXISTING REPOSITORY AND PHASE 1 PRESERVATION
+
+Original repository:
+
+https://github.com/aloeducation-org-crm/don-t-know.git
+
+Reported Phase 1 commit:
+
+822335a
+
+Reported branch:
+
+arena/0314df27-don-t-know
+
+Before changing anything:
+
+1. Inspect the actual Git repository.
+2. Identify the current branch and commit.
+3. Inspect all existing source code, API routes, database schemas, configuration files, tests and documentation.
+4. Identify existing working functionality.
+5. Run the existing test suite.
+6. Run TypeScript checks, lint and production build.
+7. Produce a repository architecture map.
+8. Identify unfinished modules and duplicate implementations.
+9. Create a safe implementation plan based on actual repository evidence.
+10. Preserve all working features and existing data.
+
+Do not replace the existing application with a new application.
+
+Do not delete working source files to simplify development.
+
+Do not overwrite existing project configuration without understanding its purpose.
+
+Do not change production server configuration during repository development.
+
+## Phase 1 features reported as implemented
+
+The following components reportedly exist:
+
+- Security Gateway.
+- Command Matrix.
+- RBAC and ABAC permissions.
+- Prompt-injection protection.
+- HMAC capability tokens.
+- Immutable hash-chained audit logs.
+- Orchestrator and Execution Tracker.
+- Personal, Project, Operational and Knowledge Memory.
+- Skill Crucible.
+- Skill scanning and promotion workflow.
+- Hardware safety classification.
+- Eco, Standard and Intensive resource modes.
+- Voice state machine.
+- Module catalog.
+- Hardened Ubuntu systemd service documentation.
+- Ubuntu hardening script.
+- Restic backup and restore documentation.
+
+Inspect and verify each component.
+
+Do not rebuild components that already work.
+
+Fix defects, complete missing integrations and expand existing implementations.
+
+Preserve the existing security model and add regression tests before modifying sensitive components.
+
+---
+
+# 3. NON-NEGOTIABLE DEVELOPMENT RULES
+
+Follow these rules throughout the project.
+
+1. Work inside the existing repository.
+2. Use real APIs and real backend operations.
+3. Connect every dashboard control to a working backend operation.
+4. Do not use hardcoded metrics.
+5. Do not use fake server telemetry.
+6. Do not use simulated deployment results.
+7. Do not show success before verifying the operation.
+8. Do not create buttons that have no working action.
+9. Do not create placeholder API endpoints and mark them complete.
+10. Do not expose secrets in frontend code.
+11. Do not store API keys in Git.
+12. Do not execute arbitrary AI-generated shell commands.
+13. Do not grant unrestricted root access to AI agents.
+14. Do not bypass the Security Gateway.
+15. Do not bypass approval requirements.
+16. Do not expose internal owner data to customer sessions.
+17. Do not modify existing live ALO projects without explicit approval.
+18. Do not enable automatic production deployment without approval.
+19. Do not enable Server B failover before a controlled test.
+20. Do not claim a feature works until its actual acceptance test passes.
+
+Use modular architecture.
+
+Use typed interfaces.
+
+Use structured logs.
+
+Use database migrations.
+
+Use automated tests.
+
+Use secure error handling.
+
+Use documented configuration.
+
+Use version control for every meaningful implementation milestone.
+
+---
+
+# 4. COMPLETE SYSTEM ARCHITECTURE
+
+Build and integrate the following major subsystems.
+
+A. AI Intelligence Core
+B. Conversation Engine
+C. Memory and Knowledge Engine
+D. AI Provider Router
+E. Voice Assistant
+F. Vision and Document Intelligence
+G. Multi-Agent Management
+H. Ubuntu Infrastructure Control
+I. GitHub Project Intelligence
+J. AI Coding Assistant
+K. Skill Factory and Skill Crucible
+L. Automated Diagnostics and Auto-Heal
+M. Hardware and IoT Assistant
+N. Document Studio
+O. Geospatial Intelligence
+P. External API Hub
+Q. Windows Companion
+R. Android Companion
+S. Smart Home Integration
+T. Customer Chat Isolation
+U. Security and Permission Management
+V. Backup and Disaster Recovery
+W. Monitoring and Observability
+X. Complete Owner Dashboard
+
+Each subsystem must have:
+
+- Frontend interface.
+- Backend service.
+- API endpoints.
+- Database integration where required.
+- Permission definitions.
+- Error handling.
+- Audit logging.
+- Automated tests.
+- Documentation.
+- Real acceptance criteria.
+
+Create a system dependency map so that every module uses shared services instead of creating duplicate authentication, memory, permissions, provider routing or execution systems.
+
+---
+
+# 5. AI INTELLIGENCE CORE
+
+Implement a complete AI intelligence layer.
+
+Required capabilities:
+
+1. Natural language understanding.
+2. Bangla and English conversations.
+3. Conversation context management.
+4. Task classification.
+5. Intent recognition.
+6. Multi-step task planning.
+7. Tool selection.
+8. Tool execution through approved interfaces.
+9. Result verification.
+10. Error recovery.
+11. Context summarisation.
+12. Long-running task tracking.
+13. Multi-agent task delegation.
+14. Owner approval requests.
+15. Conversation history.
+16. User-configurable AI personality.
+17. Streaming responses.
+18. Structured response generation.
+
+The assistant must distinguish between:
+
+- Answering a question.
+- Searching information.
+- Reading a file.
+- Changing a configuration.
+- Running a server operation.
+- Editing source code.
+- Deploying an application.
+- Performing a destructive operation.
+
+Every action must pass through the existing Security Gateway.
+
+The assistant must never expose hidden chain-of-thought reasoning. Show concise explanations, action plans, execution evidence and final results instead.
+
+## Task execution lifecycle
+
+Implement this lifecycle:
+
+Understand request → Build task plan → Check permissions → Request approval if needed → Execute → Verify → Record evidence → Report result.
+
+For long-running tasks, support:
+
+- Queued.
+- Running.
+- Waiting for approval.
+- Completed.
+- Failed.
+- Cancelled.
+- Rolled back.
+
+The dashboard must show the actual current status.
+
+---
+
+# 6. AI PROVIDER ROUTER
+
+Implement a real multi-provider architecture.
+
+## Local AI
+
+Integrate Ollama through its official API.
+
+Support:
+
+- Model discovery.
+- Model availability checks.
+- Model selection.
+- Model metadata.
+- Model loading status.
+- Generation.
+- Streaming.
+- Embeddings.
+- Timeouts.
+- Cancellation.
+- Error reporting.
+- Resource monitoring.
+
+Use locally installed models when available.
+
+Do not assume a model exists because its name appears in configuration.
+
+Verify model availability through the actual Ollama service.
+
+## Cloud AI providers
+
+Create a provider adapter architecture.
+
+Support providers such as:
+
+- OpenAI.
+- Anthropic.
+- Google Gemini.
+- Other compatible providers through explicitly configured adapters.
+
+Implement:
+
+- Secure API key storage.
+- Provider connection testing.
+- Model discovery where supported.
+- Provider health.
+- Rate-limit handling.
+- Cost tracking where data is available.
+- Timeout handling.
+- Retry policies.
+- Fallback routing.
+- Provider-specific error reporting.
+
+Do not invent API capabilities.
+
+Do not silently send private owner data to cloud providers.
+
+Allow the owner to configure which data classes can leave the local environment.
+
+## Intelligent routing
+
+Route tasks based on:
+
+- Task complexity.
+- Model capability.
+- Available hardware.
+- Response latency.
+- Privacy requirements.
+- Provider availability.
+- Owner preferences.
+- Usage limits.
+
+Create three resource modes.
+
+Eco:
+Prioritise lightweight local models and low resource consumption.
+
+Standard:
+Balance local and configured cloud providers.
+
+Intensive:
+Allow stronger configured models and more complex reasoning, subject to resource and cost limits.
+
+Show actual resource consumption and provider information.
+
+Do not claim performance improvements without measurements.
+
+---
+
+# 7. MEMORY AND KNOWLEDGE ENGINE
+
+Integrate with the existing Phase 1 Memory system.
+
+Do not create a second memory database.
+
+Expand the existing memory system with:
+
+- Conversation memory.
+- Personal memory.
+- Project memory.
+- Operational memory.
+- Knowledge memory.
+- File-based knowledge.
+- Semantic search.
+- Memory references.
+- Source attribution.
+- Deduplication.
+- Expiration.
+- Confidence scoring.
+- Owner review.
+- Memory correction.
+- Memory export.
+- Memory backup.
+- Memory restore.
+
+Implement vector search using a supported embedding provider.
+
+Support local embeddings through Ollama when available.
+
+Every memory item must include appropriate source and access metadata.
+
+Private owner memories must never enter customer chat context.
+
+The owner must be able to review and correct stored information.
+
+Do not store credentials, passwords, API keys or private tokens as ordinary memory.
+
+---
+
+# 8. VOICE ASSISTANT
+
+Implement real voice interaction.
+
+Required features:
+
+1. Microphone permission handling.
+2. Speech-to-text.
+3. Text-to-speech.
+4. Voice activity detection where supported.
+5. Conversation interruption.
+6. Listening state.
+7. Processing state.
+8. Speaking state.
+9. Error state.
+10. Voice selection.
+11. Language selection.
+12. Push-to-talk.
+13. Optional wake-word support.
+14. Voice response streaming where supported.
+
+Integrate local speech services where practical.
+
+Support faster-whisper or another verified speech-to-text service.
+
+Support Piper or another verified text-to-speech service.
+
+Use browser speech capabilities as an optional fallback.
+
+Do not claim background wake-word functionality works when the browser or operating system cannot support it.
+
+Clearly display microphone permission and recording status.
+
+Do not record conversations without the required user permission.
+
+---
+
+# 9. VISION AND DOCUMENT INTELLIGENCE
+
+Implement real image and document understanding.
+
+Support:
+
+- Image upload.
+- Image analysis.
+- OCR.
+- PDF extraction.
+- DOCX extraction.
+- XLSX extraction.
+- PPTX extraction.
+- CSV analysis.
+- Markdown analysis.
+- Screenshot analysis.
+- Document summarisation.
+- Question answering over documents.
+- Document search.
+- File metadata.
+- Secure file storage.
+- File access permissions.
+
+Treat uploaded documents and external content as untrusted data.
+
+Prevent prompt injection through documents.
+
+Do not allow a document to grant itself access to tools or infrastructure.
+
+Show the original file and source references when answering questions about uploaded material.
+
+---
+
+# 10. MULTI-AGENT MANAGEMENT
+
+Implement a real agent orchestration system.
+
+Create configurable specialist agents:
+
+1. Research Agent.
+2. Coding Agent.
+3. Infrastructure Agent.
+4. Security Agent.
+5. Database Agent.
+6. Testing Agent.
+7. Documentation Agent.
+8. DevOps Agent.
+9. Monitoring Agent.
+10. Business Assistant Agent.
+
+Each agent must have:
+
+- Defined responsibility.
+- Allowed tools.
+- Permission scope.
+- Resource limits.
+- Model configuration.
+- Execution history.
+- Task status.
+- Audit records.
+- Failure handling.
+
+Agents must not receive unrestricted access to other agents' permissions.
+
+Create a supervisor that assigns tasks and checks results.
+
+Agent output must pass verification before the supervisor reports completion.
+
+Do not expose internal prompts, tokens or private credentials.
+
+---
+
+# 11. UBUNTU INFRASTRUCTURE CONTROL
+
+This is a critical subsystem.
+
+Initial target: Server A only.
+
+Server A is the existing Ubuntu laptop that currently hosts live ALO projects.
+
+Do not disrupt existing production services.
+
+Do not assume Server B is ready.
+
+## Server Agent
+
+Build a dedicated Ubuntu agent with secure communication to the main dashboard.
+
+Implement:
+
+- Server identity.
+- Secure enrollment.
+- HMAC-based authentication.
+- Heartbeat.
+- Token expiration.
+- Token revocation.
+- Key rotation.
+- Agent health.
+- Version reporting.
+- Task request.
+- Task execution.
+- Task result.
+- Audit records.
+
+Use the existing Phase 1 security infrastructure.
+
+Never grant unrestricted root access to the agent.
+
+Use a dedicated restricted operating-system account.
+
+## Real server monitoring
+
+Collect actual telemetry:
+
+- CPU usage.
+- RAM usage.
+- Swap usage.
+- Disk capacity.
+- Disk utilisation.
+- Network throughput.
+- System uptime.
+- Temperature where supported.
+- Process status.
+- Systemd service status.
+- Docker container status.
+- Nginx status.
+- PostgreSQL status.
+- MariaDB status.
+- Redis status.
+- Ollama status.
+- PM2 process status.
+- Disk health where supported.
+
+Every metric must include:
+
+- Value.
+- Timestamp.
+- Collection source.
+- Collection status.
+- Stale-data indication.
+
+Do not use example values in production.
+
+If a metric cannot be collected, display unavailable.
+
+## Approved infrastructure actions
+
+Implement controlled operations:
+
+- Inspect server.
+- Read service status.
+- Read approved logs.
+- Check application health.
+- Inspect processes.
+- Inspect containers.
+- Run approved diagnostics.
+- Restart approved services after approval.
+- Run approved backup tasks.
+- Verify backup results.
+- Inspect disk usage.
+- Diagnose failed services.
+
+Use a strict command registry.
+
+Never execute arbitrary AI-generated shell input.
+
+Installation, deployment, firewall changes and SSH changes require owner approval.
+
+Database deletion and destructive file operations require manual owner intervention.
+
+Never bypass the existing Command Matrix.
+
+---
+
+# 12. GITHUB PROJECT INTELLIGENCE
+
+Connect GitHub using a secure GitHub App or an appropriate restricted token.
+
+Never store GitHub credentials in frontend code.
+
+Implement:
+
+- GitHub connection.
+- Repository listing.
+- Repository access permissions.
+- Branch listing.
+- Commit history.
+- Pull request listing.
+- Issue listing.
+- File browsing.
+- Repository analysis.
+- Framework detection.
+- Dependency detection.
+- Build configuration detection.
+- Test configuration detection.
+- Database configuration detection.
+- Environment variable name detection.
+- Security scanning.
+- Dependency vulnerability reporting.
+- SBOM generation.
+- Project health reports.
+
+Do not display environment variable values unless an explicitly authorised operation requires them.
+
+## Repository development workflow
+
+For code changes:
+
+1. Identify the target repository.
+2. Verify repository permissions.
+3. Create an isolated working branch or worktree.
+4. Analyse the existing code.
+5. Prepare an implementation plan.
+6. Apply changes in the isolated workspace.
+7. Run tests.
+8. Run lint.
+9. Run type checks.
+10. Run production build.
+11. Review the diff.
+12. Generate a change report.
+13. Request approval before merging or deploying.
+
+Never directly edit live production files.
+
+Never push to protected branches without permission.
+
+Never deploy without approval.
+
+---
+
+# 13. AI CODING ASSISTANT
+
+Implement a complete coding workspace.
+
+Required features:
+
+- Repository selection.
+- File explorer.
+- Code viewer.
+- Code editing.
+- AI code explanation.
+- Bug diagnosis.
+- Refactoring suggestions.
+- Test generation.
+- Test execution.
+- Build execution.
+- Lint execution.
+- Type checking.
+- Dependency analysis.
+- Diff viewer.
+- Change review.
+- Branch management.
+- Pull request preparation.
+- Rollback support.
+
+Use isolated workspaces.
+
+Do not expose unrestricted filesystem access.
+
+Apply repository-specific allowlists.
+
+Keep a record of every AI-generated change.
+
+Show exact file paths and diffs.
+
+The owner must approve changes before they enter production.
+
+---
+
+# 14. SKILL FACTORY AND SKILL CRUCIBLE
+
+Integrate with the existing Skill Crucible.
+
+Do not duplicate its security scanner or promotion system.
+
+Expand the existing architecture into a real skill lifecycle:
+
+Discover → Import → Inspect → Scan → Test → Sandbox → Verify → Approve → Register → Monitor → Revoke or Roll Back.
+
+## Skill features
+
+Implement:
+
+- Skill registry.
+- Skill metadata.
+- Skill manifest.
+- Versioning.
+- Dependencies.
+- Capability definitions.
+- Permission definitions.
+- Static scanning.
+- Dependency scanning.
+- SBOM.
+- Hash verification.
+- Test results.
+- Approval status.
+- Execution history.
+- Revocation.
+- Rollback.
+- Owner promotion.
+
+## Secure execution
+
+Use rootless Podman where supported.
+
+Enforce:
+
+- No privileged containers.
+- No host Docker socket.
+- No unrestricted host filesystem mounts.
+- Read-only filesystem where practical.
+- Separate workspace.
+- CPU limits.
+- Memory limits.
+- Execution timeout.
+- Process limits.
+- Network disabled by default.
+- Explicit network allowlists when required.
+- Appropriate seccomp and AppArmor restrictions.
+
+A skill must not automatically gain access to credentials or server administration.
+
+Test sandbox isolation.
+
+Do not mark a skill production-ready until its security and functional tests pass.
+
+---
+
+# 15. AUTOMATED DIAGNOSTICS AND AUTO-HEAL
+
+Build a controlled self-healing system.
+
+Monitor approved applications and services.
+
+Detect:
+
+- Failed processes.
+- Failed systemd services.
+- HTTP health failures.
+- Application exceptions.
+- Database connectivity problems.
+- Resource exhaustion.
+- Disk capacity issues.
+- Container failures.
+- Repeated restart loops.
+
+When a failure occurs:
+
+1. Detect the failure.
+2. Record the evidence.
+3. Identify the affected service.
+4. Collect relevant logs.
+5. Analyse the likely cause.
+6. Generate a proposed fix.
+7. Run tests in an isolated environment.
+8. Present the proposed change.
+9. Request owner approval.
+10. Apply the approved change.
+11. Verify service health.
+12. Roll back if verification fails.
+
+Never automatically modify:
+
+- SSH authentication.
+- Firewall policies.
+- Root permissions.
+- User authentication.
+- Production database schemas.
+- Production database contents.
+- Critical security settings.
+
+Never claim an issue has been repaired without verifying the affected service.
+
+---
+
+# 16. HARDWARE AND IOT ASSISTANT
+
+Expand the existing Hardware safety module.
+
+Implement:
+
+- Component catalogue.
+- Microcontroller catalogue.
+- ESP32 support.
+- Arduino support.
+- Raspberry Pi support.
+- Sensor catalogue.
+- Actuator catalogue.
+- Pinout information.
+- Wiring diagrams.
+- Voltage validation.
+- Current validation.
+- Power calculations.
+- GPIO compatibility checks.
+- Firmware generation.
+- Code explanation.
+- Compile checks where supported.
+- Project documentation.
+
+Every hardware instruction must check:
+
+- Voltage compatibility.
+- Current requirements.
+- GPIO limits.
+- Power supply requirements.
+- Signal compatibility.
+- Component specifications.
+
+Preserve the existing ESP32 and 5V HC-SR04 safety regression tests.
+
+Do not provide unsafe wiring instructions when required electrical specifications are unknown.
+
+Clearly separate verified electrical specifications from assumptions.
+
+---
+
+# 17. DOCUMENT STUDIO
+
+Implement a working document-generation system.
+
+Support:
+
+- PDF.
+- DOCX.
+- XLSX.
+- PPTX.
+- CSV.
+- Markdown.
+- TXT.
+
+Required capabilities:
+
+- Create documents.
+- Edit documents.
+- Extract document contents.
+- Summarise documents.
+- Generate reports.
+- Generate tables.
+- Generate spreadsheets.
+- Add spreadsheet formulas.
+- Create charts.
+- Create presentations.
+- Add speaker notes.
+- Export files.
+- Download files.
+- Manage document versions.
+
+Use appropriate document-generation libraries.
+
+Validate generated files.
+
+For spreadsheets, test formulas and worksheet structure.
+
+For presentations, verify slides and text.
+
+For PDFs, verify page count and extracted text.
+
+Do not report a file as successfully generated unless the actual file exists and passes validation.
+
+---
+
+# 18. GEOSPATIAL INTELLIGENCE
+
+Build a real geospatial module.
+
+Support:
+
+- Interactive map.
+- 2D map fallback.
+- Optional 3D globe.
+- Location search.
+- Route planning.
+- Distance calculation.
+- Points of interest.
+- Geographic information.
+- Flight information where an authorised data source is configured.
+- Geographic data visualisation.
+
+Use real configured APIs or data sources.
+
+Show source and update timestamps.
+
+Do not fabricate aircraft locations, traffic information or geographic events.
+
+Respect API rate limits and licensing.
+
+---
+
+# 19. EXTERNAL API HUB
+
+Create one central integration management area.
+
+Support configurable integrations such as:
+
+- GitHub.
+- Ollama.
+- OpenAI.
+- Anthropic.
+- Google Gemini.
+- Home Assistant.
+- Spotify.
+- Mapping services.
+- Document services.
+- Other approved APIs.
+
+For every integration, provide:
+
+- Connection status.
+- Authentication method.
+- Permission scope.
+- Configuration.
+- Connection test.
+- Error details.
+- Last successful request.
+- Rate-limit information where available.
+- Disconnect operation.
+
+Store credentials in a secure backend secret store or protected environment configuration.
+
+Never return secret values to the browser.
+
+Never claim an integration works until a real connection test passes.
+
+---
+
+# 20. SPOTIFY INTEGRATION
+
+Implement Spotify integration only through supported official APIs and authorised OAuth permissions.
+
+Support available functions such as:
+
+- Account connection.
+- User profile information.
+- Available playback devices.
+- Playback status.
+- Track information.
+- Playlist information.
+- Supported playback controls.
+
+Check current Spotify API access restrictions before implementing each feature.
+
+Do not promise playback control when the account, device or API permission does not support it.
+
+---
+
+# 21. WINDOWS COMPANION
+
+Design a separate authenticated Windows companion application.
+
+Required architecture:
+
+- Device pairing.
+- Secure device identity.
+- Authentication.
+- Heartbeat.
+- Permission management.
+- Connection status.
+- Device information.
+- Approved local actions.
+- Audit logging.
+- Update mechanism.
+- Disconnect and revoke.
+
+Potential functions:
+
+- System information.
+- Approved application status.
+- Window information where supported.
+- Volume controls where supported.
+- Approved process inspection.
+
+Do not assume a web dashboard can control a Windows computer without an installed companion and explicit permissions.
+
+Never enable remote desktop or unrestricted shell access by default.
+
+---
+
+# 22. ANDROID COMPANION
+
+Build an actual Android companion application or a documented implementation-ready Android project.
+
+Required features:
+
+- Secure pairing.
+- Device authentication.
+- Permission management.
+- Device status.
+- Notifications where permitted.
+- Approved file exchange.
+- Voice interaction.
+- Connection monitoring.
+- Audit logging.
+- Device revocation.
+
+Use official Android permissions and APIs.
+
+Call recording, notifications, contacts and other sensitive functions must follow Android platform restrictions and applicable laws.
+
+Do not implement covert monitoring.
+
+Do not claim Android integration is complete until the application builds and has passed device testing.
+
+---
+
+# 23. SMART HOME INTEGRATION
+
+Use Home Assistant as the preferred integration platform where appropriate.
+
+Support:
+
+- Device discovery.
+- Entity listing.
+- Real device state.
+- Sensor readings.
+- Approved device controls.
+- Automation status.
+- Connection monitoring.
+
+Require explicit configuration and authentication.
+
+Require approval for potentially disruptive operations.
+
+Do not invent device states.
+
+Do not assume Tuya or other integrations are available without configuration.
+
+---
+
+# 24. OWNER DASHBOARD
+
+Build a complete responsive owner dashboard.
+
+Use the existing design system where available.
+
+Brand:
+
+ALO LABS.
+
+Primary colours:
+
+ALO blue, cyan and orange.
+
+Visual direction:
+
+Dark futuristic interface with clean glass-style panels, a central AI identity area, clear navigation and lightweight animations.
+
+Do not sacrifice usability or performance for visual effects.
+
+## Main dashboard
+
+Show real information:
+
+- AI assistant status.
+- Current AI provider.
+- Current model.
+- Provider availability.
+- Server A status.
+- Server B status when connected.
+- CPU usage.
+- RAM usage.
+- Disk usage.
+- Active agents.
+- Running tasks.
+- Pending approvals.
+- Recent operations.
+- Security events.
+- Skill status.
+- Backup status.
+- Application health.
+- Recent errors.
+
+All dashboard data must come from real backend services.
+
+## Navigation
+
+Create functional sections:
+
+1. Overview.
+2. AI Assistant.
+3. Conversations.
+4. Memory.
+5. Voice.
+6. Vision.
+7. AI Models.
+8. AI Providers.
+9. Agents.
+10. Task Manager.
+11. Ubuntu Servers.
+12. Infrastructure.
+13. GitHub.
+14. Coding Workspace.
+15. Projects.
+16. Skill Factory.
+17. Skill Crucible.
+18. Auto-Heal.
+19. Hardware Lab.
+20. Document Studio.
+21. Geospatial.
+22. API Hub.
+23. Spotify.
+24. Windows Devices.
+25. Android Devices.
+26. Smart Home.
+27. Customer Chat.
+28. Security Center.
+29. Audit Logs.
+30. Backup and Recovery.
+31. Settings.
+
+Every section must have a real implementation status.
+
+Do not show an unfinished module as operational.
+
+---
+
+# 25. CUSTOMER CHAT ON ALAMIN.INFO
+
+The only initial external integration is the customer chat on:
+
+https://alamin.info
+
+This must be a separate, restricted customer-facing service.
+
+The customer chat must not access:
+
+- Owner conversations.
+- Owner memory.
+- Owner identity data.
+- Internal dashboard.
+- Ubuntu server control.
+- SSH.
+- GitHub administration.
+- Private repositories.
+- Internal files.
+- Production deployment.
+- Databases.
+- API credentials.
+- Internal agents.
+- Owner-only tools.
+
+Create strict separation for:
+
+- Authentication.
+- Session identifiers.
+- Database access.
+- Memory.
+- Knowledge base.
+- Tool permissions.
+- API credentials.
+- Audit records.
+
+Customer chat may access only approved customer-facing knowledge and explicitly permitted public functions.
+
+Implement adversarial tests that attempt to access owner data.
+
+Every such attempt must fail.
+
+Do not reuse the owner's session or memory for customer chat.
+
+---
+
+# 26. SECURITY CENTER
+
+Integrate with the existing Phase 1 Security Gateway.
+
+Do not replace the Command Matrix.
+
+Expand security monitoring and administration.
+
+Include:
+
+- Owner authentication.
+- Session management.
+- Token management.
+- Agent authentication.
+- Permission policies.
+- Approval queue.
+- Secret management.
+- Audit verification.
+- Prompt-injection events.
+- Failed authentication events.
+- Suspicious activity.
+- Skill security reports.
+- Integration permissions.
+- Device access.
+- Security configuration.
+
+Production must never run in development-open mode.
+
+Require BRAHMA_OWNER_TOKEN or a properly implemented equivalent owner authentication mechanism.
+
+Use protected secret files or systemd credentials.
+
+Never commit secrets.
+
+Never expose tokens in browser responses.
+
+Use MFA or passkeys where the architecture supports them.
+
+---
+
+# 27. BACKUP AND DISASTER RECOVERY
+
+Implement a real backup system.
+
+Use encrypted Restic backups or an equivalent verified backup solution.
+
+Back up approved data:
+
+- Application configuration.
+- Database backups.
+- Memory.
+- Skill metadata.
+- Project metadata.
+- Agent configuration.
+- Important audit records.
+- Required application files.
+
+Implement:
+
+- Scheduled backup.
+- Manual backup.
+- Backup status.
+- Retention policy.
+- Encryption.
+- Backup verification.
+- Restore procedure.
+- Restore history.
+- Failed backup alerts.
+
+A successful backup requires a real backup result.
+
+A successful recovery requires a tested restore.
+
+Perform restore tests in an isolated environment.
+
+Never overwrite live production data during a restore test.
+
+---
+
+# 28. SERVER A AND SERVER B ARCHITECTURE
+
+Current infrastructure:
+
+Server A: Ubuntu laptop, existing primary server.
+
+Server B: Ubuntu desktop, additional capacity and potential recovery server.
+
+All existing ALO projects currently operate on Server A.
+
+The objective is to manage both servers through one dashboard without disrupting existing operations.
+
+## Stage 1
+
+Connect and monitor Server A.
+
+Preserve all live projects.
+
+## Stage 2
+
+Prepare Server B enrollment and monitoring.
+
+Do not assume Server B is ready.
+
+Perform a fresh hardware, operating system, storage, network and security audit before activating services.
+
+## Stage 3
+
+Design workload distribution.
+
+Allow approved workloads to run on either server based on actual capacity and service requirements.
+
+## Stage 4
+
+Design disaster recovery.
+
+The desired recovery behaviour is:
+
+If Server B becomes unavailable, Server A continues operating its own services and any Server B services that have been safely replicated and are compatible with Server A.
+
+If Server A becomes unavailable, Server B may take over only after a separately approved and tested recovery process.
+
+Important:
+
+Do not promise automatic failover until storage replication, application state, database consistency, network routing, DNS behaviour and recovery procedures have been tested.
+
+Do not assume two servers can transparently replace each other.
+
+Implement:
+
+- Server inventory.
+- Server health.
+- Capacity monitoring.
+- Workload registry.
+- Service dependency mapping.
+- Replication status.
+- Backup status.
+- Recovery readiness.
+- Failover approval.
+- Recovery logs.
+- Rollback procedure.
+
+Prevent split-brain operation.
+
+Do not allow two servers to write independently to the same production database without a proven consistency architecture.
+
+Do not automatically transfer production services when a server disconnects.
+
+---
+
+# 29. DATABASE AND DATA ARCHITECTURE
+
+Inspect the existing database architecture before changing it.
+
+Use the current supported database where appropriate.
+
+Implement:
+
+- Database migrations.
+- Schema validation.
+- Transaction handling.
+- Connection pooling.
+- Backup integration.
+- Access control.
+- Data validation.
+- Error handling.
+- Audit logging.
+
+Separate owner and customer data.
+
+Separate operational secrets from ordinary application data.
+
+Do not create duplicate databases for existing features.
+
+Do not delete existing records.
+
+Do not run destructive migrations without an approved backup and migration plan.
+
+---
+
+# 30. OBSERVABILITY AND MONITORING
+
+Implement real operational monitoring.
+
+Required:
+
+- Structured application logs.
+- API request logs.
+- Error tracking.
+- Task execution logs.
+- Agent logs.
+- Security logs.
+- Server telemetry.
+- Provider health.
+- Database health.
+- Backup status.
+- Service availability.
+
+Add:
+
+- Health endpoint.
+- Readiness endpoint.
+- Version endpoint.
+- Dependency health checks.
+- Log retention.
+- Alert rules.
+- Incident history.
+
+Do not expose secrets or sensitive user information in logs.
+
+Every alert must identify the affected service and available evidence.
+
+---
+
+# 31. TESTING AND QUALITY ASSURANCE
+
+Testing is mandatory.
+
+Do not stop after implementing the UI.
+
+Run and fix the actual repository test suite.
+
+## Unit tests
+
+Test each service and its error conditions.
+
+## Integration tests
+
+Test communication between:
+
+- Frontend and backend.
+- AI core and provider router.
+- AI core and memory.
+- Orchestrator and Security Gateway.
+- Server agent and control plane.
+- GitHub integration and repository services.
+- Skill Crucible and sandbox.
+- Document Studio and file storage.
+- Customer chat and isolated customer data.
+- Backup service and restore process.
+
+## Security tests
+
+Test:
+
+- Unauthorised access.
+- Permission escalation.
+- Expired tokens.
+- Replayed tokens.
+- Tampered tokens.
+- Prompt injection.
+- Secret leakage.
+- Customer-to-owner data access.
+- Owner-to-customer session leakage.
+- Sandbox breakout.
+- Arbitrary command execution.
+- Path traversal.
+- Insecure file upload.
+- SSRF.
+- CSRF where relevant.
+- Rate-limit bypass.
+- Unsafe database operations.
+
+## Functional tests
+
+Every dashboard control must have a corresponding functional test.
+
+Every major API must have positive and negative tests.
+
+## Infrastructure tests
+
+Test:
+
+- Agent enrollment.
+- Heartbeat.
+- Telemetry.
+- Service inspection.
+- Approved restart.
+- Backup.
+- Restore.
+- Service failure detection.
+- Recovery verification.
+
+## Build verification
+
+Run the repository's applicable commands, including:
+
+- Test suite.
+- TypeScript checks.
+- Lint.
+- Production build.
+- Dependency audit.
+- Database migration checks.
+- API integration tests.
+- Security tests.
+
+Do not disable failing tests to achieve a green result.
+
+Do not weaken security rules to make tests pass.
+
+Record skipped tests and explain why each remains skipped.
+
+---
+
+# 32. PERFORMANCE AND RESOURCE MANAGEMENT
+
+The initial environment is CPU-first.
+
+Do not require a GPU.
+
+Design the application to operate on limited hardware.
+
+Implement:
+
+- Model resource profiles.
+- CPU monitoring.
+- RAM monitoring.
+- Task concurrency limits.
+- Queue management.
+- Model loading controls.
+- Request timeouts.
+- Background task limits.
+- Memory cleanup.
+- Cache management.
+- Provider fallback.
+
+Do not run every AI model simultaneously.
+
+Do not allow unrestricted parallel tasks.
+
+Measure actual memory and CPU consumption.
+
+Provide a low-resource operating mode.
+
+Do not invent performance benchmarks.
+
+---
+
+# 33. DEPLOYMENT AND PRODUCTION READINESS
+
+Prepare deployment for the existing Ubuntu Server A.
+
+Do not deploy until the owner approves.
+
+Before deployment:
+
+1. Inspect the actual server.
+2. Inspect all live services.
+3. Inspect Nginx configuration.
+4. Inspect domain and TLS configuration.
+5. Inspect available storage.
+6. Inspect databases.
+7. Inspect existing PM2 processes.
+8. Inspect systemd services.
+9. Check port conflicts.
+10. Verify backup.
+11. Prepare rollback.
+12. Review deployment changes.
+
+Use:
+
+- Hardened systemd service.
+- Dedicated operating-system user.
+- Restricted filesystem permissions.
+- Protected environment files.
+- Nginx reverse proxy where appropriate.
+- HTTPS.
+- Health checks.
+- Readiness checks.
+- Log rotation.
+- Resource limits.
+- Restart policies.
+- Deployment version tracking.
+
+Do not replace existing Nginx configuration blindly.
+
+Do not stop existing live applications.
+
+Do not modify unrelated DNS records.
+
+Do not expose the owner dashboard publicly without approved authentication and network controls.
+
+Deployment must have a documented rollback procedure.
+
+---
+
+# 34. IMPLEMENTATION EXECUTION STRATEGY
+
+Work through these implementation stages in order.
+
+## Stage 0: Repository and infrastructure audit
+
+Inspect the complete repository and verify the Phase 1 implementation.
+
+Deliver an actual architecture map and gap report.
+
+## Stage 1: Core integration
+
+Complete AI Intelligence Core, provider routing, conversation management and memory integration.
+
+## Stage 2: Voice and vision
+
+Complete voice services, document understanding, OCR and image analysis.
+
+## Stage 3: Multi-agent system
+
+Complete agent management, task orchestration and permission integration.
+
+## Stage 4: Ubuntu infrastructure
+
+Complete secure Server A agent, monitoring and approved operations.
+
+## Stage 5: GitHub and coding
+
+Complete repository analysis, isolated code execution, testing and approval workflows.
+
+## Stage 6: Skill Factory and Auto-Heal
+
+Complete sandboxed skill execution, registry, diagnostics and controlled recovery.
+
+## Stage 7: Hardware and document tools
+
+Complete Hardware Lab and Document Studio.
+
+## Stage 8: External integrations
+
+Complete Geospatial, API Hub, Spotify and supported integrations.
+
+## Stage 9: Device companions
+
+Build and test Windows and Android companion applications.
+
+## Stage 10: Smart home
+
+Complete configured Home Assistant integration.
+
+## Stage 11: Customer chat
+
+Implement isolated customer chat integration on alamin.info.
+
+## Stage 12: Infrastructure resilience
+
+Prepare Server B, workload management, backup and disaster recovery.
+
+## Stage 13: Final security and production
+
+Complete security audit, restore drill, acceptance testing and approved deployment.
+
+Do not skip a stage because another stage has a visually complete dashboard.
+
+---
+
+# 35. WORKING RULES FOR THE AI BUILDER
+
+You must operate as an implementation agent.
+
+Do not return only a plan.
+
+Do not ask the owner to manually implement code that you can implement inside the repository.
+
+When you identify a defect, fix it.
+
+When you identify a missing API, implement it.
+
+When you identify a missing database migration, create it.
+
+When you identify a broken integration, diagnose and repair it.
+
+When you identify an unconnected button, connect it to the real operation.
+
+When you identify an incomplete module, implement its backend and frontend.
+
+When tests fail, investigate and fix the underlying issue.
+
+When a required credential is missing, implement secure configuration and connection testing. Ask the owner only for the credential or approval that is genuinely required.
+
+When a physical device is unavailable, implement the software integration and provide a clear device-testing requirement.
+
+When external access is unavailable, document the exact blocker.
+
+Do not silently skip requirements.
+
+Do not replace real implementation with mock responses.
+
+Do not report a task as completed when only its interface exists.
+
+Keep a persistent implementation checklist in the repository.
+
+Update it after each stage.
+
+Commit completed milestones with meaningful commit messages when Git access permits.
+
+Do not push to a protected or production branch without approval.
+
+---
+
+# 36. REQUIRED PROJECT DOCUMENTATION
+
+Create or update the following documents:
+
+1. docs/ALO-AI-ASSISTANT-MASTER-ARCHITECTURE.md
+2. docs/IMPLEMENTATION-ROADMAP.md
+3. docs/IMPLEMENTATION-STATUS.md
+4. docs/MODULE-CATALOG.md
+5. docs/API-REFERENCE.md
+6. docs/DATABASE-ARCHITECTURE.md
+7. docs/SECURITY-ARCHITECTURE.md
+8. docs/AI-PROVIDER-SETUP.md
+9. docs/OLLAMA-SETUP.md
+10. docs/VOICE-SETUP.md
+11. docs/UBUNTU-SERVER-AGENT.md
+12. docs/GITHUB-INTEGRATION.md
+13. docs/SKILL-FACTORY.md
+14. docs/AUTO-HEAL-OPERATIONS.md
+15. docs/DOCUMENT-STUDIO.md
+16. docs/HARDWARE-LAB.md
+17. docs/WINDOWS-COMPANION.md
+18. docs/ANDROID-COMPANION.md
+19. docs/CUSTOMER-CHAT-ISOLATION.md
+20. docs/BACKUP-RESTORE.md
+21. docs/SERVER-A-SERVER-B-DISASTER-RECOVERY.md
+22. docs/PRODUCTION-DEPLOYMENT.md
+23. docs/SECURITY-TEST-REPORT.md
+24. docs/FINAL-ACCEPTANCE-REPORT.md
+
+Update existing documentation instead of creating duplicate documents where appropriate.
+
+All documentation must match actual implementation.
+
+---
+
+# 37. FINAL ACCEPTANCE CRITERIA
+
+The project is not complete simply because the application starts.
+
+Use this acceptance checklist.
+
+## Core
+
+- [ ] Owner can authenticate.
+- [ ] Owner can communicate with the assistant.
+- [ ] Bangla and English conversations work.
+- [ ] Provider routing works.
+- [ ] Local Ollama integration works when configured.
+- [ ] Conversation history persists.
+- [ ] Existing memory integration works.
+- [ ] Tool permissions are enforced.
+- [ ] Long-running tasks show real status.
+- [ ] Completed operations include verification evidence.
+
+## AI and agents
+
+- [ ] Agents can be configured.
+- [ ] Agent permissions are enforced.
+- [ ] Agents can execute permitted tasks.
+- [ ] Agent failures are recorded.
+- [ ] Supervisor verifies agent results.
+- [ ] Voice works with configured services.
+- [ ] Image and document analysis work with configured services.
+
+## Infrastructure
+
+- [ ] Server A securely enrolls.
+- [ ] Server A heartbeat works.
+- [ ] Server A telemetry comes from real sources.
+- [ ] Approved service inspection works.
+- [ ] Restricted operations are enforced.
+- [ ] Approval workflow works.
+- [ ] Audit records verify.
+- [ ] Backup succeeds.
+- [ ] Restore drill succeeds.
+
+## GitHub and coding
+
+- [ ] GitHub connection works.
+- [ ] Repository listing works.
+- [ ] Repository analysis works.
+- [ ] Isolated code changes work.
+- [ ] Tests execute.
+- [ ] Diffs are visible.
+- [ ] Approval is required before production changes.
+- [ ] Rollback is documented and tested.
+
+## Skills and Auto-Heal
+
+- [ ] Skills are scanned.
+- [ ] Skills are tested in isolation.
+- [ ] Skill permissions are enforced.
+- [ ] Skill promotion requires approval.
+- [ ] Skill revocation works.
+- [ ] Real service failures can be detected.
+- [ ] Proposed repairs are tested.
+- [ ] Rollback works after failed verification.
+
+## Other modules
+
+- [ ] Hardware safety checks work.
+- [ ] Document files generate and validate.
+- [ ] Geospatial services use real configured sources.
+- [ ] External API connections can be tested.
+- [ ] Spotify features respect API restrictions.
+- [ ] Windows companion builds and pairs.
+- [ ] Android companion builds and pairs.
+- [ ] Smart home integration works with configured devices.
+
+## Isolation and security
+
+- [ ] Customer chat is separate from owner sessions.
+- [ ] Customer chat cannot access owner memory.
+- [ ] Customer chat cannot access internal infrastructure.
+- [ ] Secrets never appear in frontend responses.
+- [ ] Production authentication is mandatory.
+- [ ] Prompt injection cannot bypass tool permissions.
+- [ ] Arbitrary shell execution is blocked.
+- [ ] Audit integrity verification passes.
+
+## Production
+
+- [ ] Production build passes.
+- [ ] Required tests pass.
+- [ ] Security tests pass.
+- [ ] Database migrations are validated.
+- [ ] Server A deployment is approved and verified.
+- [ ] Existing live ALO projects remain healthy.
+- [ ] HTTPS works.
+- [ ] Health and readiness endpoints work.
+- [ ] Rollback has been tested.
+- [ ] Server B recovery claims are supported by an actual controlled drill.
+
+Mark each criterion as one of:
+
+PASS: Tested successfully with evidence.
+
+PARTIAL: Some implementation exists, but acceptance is incomplete.
+
+BLOCKED: Requires an external credential, permission, physical device or infrastructure dependency.
+
+FAIL: Test failed or implementation is defective.
+
+NOT STARTED: No implementation exists.
+
+Never mark PARTIAL or BLOCKED as PASS.
+
+---
+
+# 38. FINAL DELIVERY REPORT
+
+At the end, produce a complete report containing:
+
+1. Repository name.
+2. Branch.
+3. Starting commit.
+4. Final commit.
+5. Implemented modules.
+6. Modified files.
+7. Added files.
+8. Database changes.
+9. API endpoints.
+10. External integrations.
+11. Server operations.
+12. Security improvements.
+13. Test results.
+14. Build results.
+15. Performance measurements.
+16. Deployment status.
+17. Backup and restore results.
+18. Outstanding blockers.
+19. Owner actions required.
+20. Remaining risks.
+
+For each module, show:
+
+- Implementation status.
+- Test status.
+- Evidence.
+- Remaining limitations.
+
+Include exact test commands and actual outputs where available.
+
+Do not claim 100% completion if any required acceptance criterion remains incomplete.
+
+---
+
+# 39. START IMPLEMENTATION NOW
+
+Begin with Stage 0.
+
+Inspect the existing repository and the reported Phase 1 commit 822335a.
+
+Verify the actual state.
+
+Create a full dependency map and implementation checklist.
+
+Then continue through the implementation stages in order.
+
+Do not stop after producing the audit report.
+
+Implement all work that can be completed within the available repository, tools, permissions and infrastructure.
+
+Keep working until all achievable acceptance criteria pass.
+
+Ask the owner only when an external credential, irreversible operation, production approval, physical device or infrastructure decision is genuinely required.
+
+Protect all existing ALO production projects.
+
+Preserve the existing Phase 1 security architecture.
+
+Build ALO AI Assistant as one integrated, secure and operational product.
+
+The final objective is a real working system, not a demonstration or a collection of disconnected modules.

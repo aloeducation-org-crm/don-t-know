@@ -61,6 +61,7 @@ import {
   invokeMcpNamespace,
 } from '../services/AssistantClient.ts';
 import type { VoiceLang, VoiceStatus } from '../services/VoiceAgent.ts';
+import { renderBrahmaDashboard } from './BrahmaDashboardView.ts';
 import { renderCommandHub } from './CommandHubView.ts';
 import { renderBrahmaView } from './BrahmaView.ts';
 import { TelemetryChartsMount } from './TelemetryCharts.ts';
@@ -241,14 +242,15 @@ export class HudOverlay {
     );
 
     this.speakBtn = this.makeBtn(
-      'Voice: On',
-      'Toggle spoken Web Speech replies',
-      'bh-btn',
+      '🔊',
+      'Toggle Zara spoken verbal confirmation',
+      'bh-btn bh-tool-icon',
       () => {
         this.callbacks.onMenuClick();
         this.callbacks.onToggleSpeak();
       },
     );
+    this.speakBtn.setAttribute('aria-label', 'Toggle spoken replies');
 
     // Sleek minimal AI Response Card (hidden when idle so main screen stays clutter-free)
     this.aiCard = document.createElement('div');
@@ -300,7 +302,7 @@ export class HudOverlay {
       },
     );
 
-    voiceBar.append(this.langBtn, this.micBtn, this.commandInput, screenBtn, fileBtn, menuBtn, fileInput);
+    voiceBar.append(this.langBtn, this.micBtn, this.commandInput, this.speakBtn, screenBtn, fileBtn, menuBtn, fileInput);
     this.dockWrapper.append(this.dockToggleBtn, this.aiCard, voiceBar);
 
     const dock = document.createElement('div');
@@ -471,6 +473,7 @@ export class HudOverlay {
     this.dirTabsContainer = document.createElement('div');
     this.dirTabsContainer.className = 'bh-dir-tabs';
     const dirTabs: { id: DirectoryTab; label: string }[] = [
+      { id: 'brahma', label: 'Brahma Core (31)' },
       { id: 'hub', label: 'Command Hub (9)' },
       { id: 'brahma', label: 'ALO BRAHMA 🛡️' },
       { id: 'ubuntu', label: 'ALO Evo (Ubuntu Server)' },
@@ -829,7 +832,9 @@ export class HudOverlay {
   }
 
   public setSpeakEnabled(enabled: boolean): void {
-    this.speakBtn.textContent = enabled ? 'Voice: On' : 'Voice: Off';
+    this.speakBtn.textContent = enabled ? '🔊' : '🔇';
+    this.speakBtn.title = enabled ? 'Zara voice confirmation ON (click to mute)' : 'Zara voice confirmation MUTED (click to unmute)';
+    this.speakBtn.setAttribute('aria-label', enabled ? 'Mute Zara voice' : 'Unmute Zara voice');
   }
 
   public setCommandDraft(text: string): void {
@@ -907,6 +912,14 @@ export class HudOverlay {
       });
       this.filterTabsContainer.appendChild(tab);
     };
+
+    if (this.activeTab === 'brahma') {
+      const note = document.createElement('span');
+      note.className = 'bh-item-slug';
+      note.textContent = 'ALO LABS Zero-Trust owner dashboard — security gateway, audit ledger, approvals, hardware safety, docs & isolated customer chat.';
+      this.filterTabsContainer.appendChild(note);
+      return;
+    }
 
     if (this.activeTab === 'hub') {
       const note = document.createElement('span');
@@ -1034,7 +1047,9 @@ export class HudOverlay {
     this.modalBody.innerHTML = '';
     const q = this.searchInput.value.trim().toLowerCase();
 
-    if (this.activeTab === 'hub') {
+    if (this.activeTab === 'brahma') {
+      renderBrahmaDashboard(this.modalBody, (msg) => this.showToast(msg));
+    } else if (this.activeTab === 'hub') {
       renderCommandHub(this.modalBody, {
         onScreenCapture: () => {
           this.closeDirectory();

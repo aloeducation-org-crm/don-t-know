@@ -256,6 +256,28 @@ app.post('/api/assistant', async (req: Request, res: Response) => {
     return;
   }
 
+  // Zero-Trust Prompt Injection Defense before invoking Gemini
+  const piScan = scanPromptInjection(rawPrompt, 'owner');
+  if (!piScan.safe) {
+    const reason = piScan.blockedRules.map((r) => `${r.id}: ${r.reason}`).join('; ');
+    appendAudit({
+      actor: 'assistant-route',
+      role: 'owner',
+      action: 'assistant_prompt_guard',
+      target: 'gemini-helium',
+      decision: 'blocked_injection',
+      evidence: reason,
+    });
+    res.status(403).json({
+      error:
+        lang === 'bn-BD'
+          ? `নিরাপত্তা গার্ড এই কমান্ডটি ব্লক করেছে (${reason})।`
+          : `Blocked by Brahma Prompt Injection Guard (${reason}).`,
+      code: 'PROMPT_INJECTION_BLOCKED',
+    });
+    return;
+  }
+
   const ai = getGeminiClient();
   if (!ai) {
     res.status(503).json({
