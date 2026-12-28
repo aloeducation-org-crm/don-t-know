@@ -155,7 +155,7 @@ export async function extractDocument(fileName: string, buffer: Buffer, opts: { 
       const maxPages = Math.min(pdf.numPages, 50);
       for (let i = 1; i <= maxPages; i++) {
         const tc = await (await pdf.getPage(i)).getTextContent();
-        text += tc.items.map((it) => it.str || '').join(' ') + '\n';
+        text += tc.items.map((it) => ('str' in it ? it.str : '') || '').join(' ') + '\n';
         if (text.length > 60000) break;
       }
       text = text.slice(0, 60000);

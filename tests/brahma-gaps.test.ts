@@ -32,8 +32,8 @@ async function main() {
   try { addMemory({ type: 'personal', key: 'tok', value: 'api_key=sk-abcdefgh12345678', source: 'test' }); } catch { threw = true; }
   check('memory: credential-like value refused at write', threw);
   const okAdd = addMemory({ type: 'personal', key: 'Dhaka trip', value: 'Owner travels to Dhaka office on Fridays', source: 'test' });
-  check('memory: normal value accepted', Boolean(okAdd.id || okAdd.item));
-  const upd = updateMemory(okAdd.item?.id || okAdd.id || '', 'password=hunter2secret');
+  check('memory: normal value accepted', Boolean(okAdd.item?.id));
+  const upd = updateMemory(okAdd.item.id, 'password=hunter2secret');
   check('memory: correction to credential refused', upd.ok === false);
   const imp = importMemories([{ type: 'personal', key: 'x', value: 'token=ghp_abcdefghijklmnop', source: 't', verified: false } as never]);
   check('memory: import rejects secrets', imp.rejectedSecrets === 1 && imp.added === 0);

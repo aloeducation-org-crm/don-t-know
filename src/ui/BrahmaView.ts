@@ -4,6 +4,7 @@ import {
   brahmaChat, brahmaMemorySearch, brahmaEnqueueTask, brahmaClone, brahmaWsFiles, brahmaWsCheck, brahmaWsDiff, brahmaSecurityEvents, brahmaIncidents,
   brahmaGithubBranches, brahmaGithubCommits, brahmaGithubPulls, brahmaGithubIssues, brahmaSpotifyPlay, brahmaSpotifyPause, brahmaSpotifyNext,
   brahmaEvolutionReact, brahmaEvolutionPlan, brahmaSelfEditPropose, brahmaSelfEditProposals, brahmaSelfEditApply, brahmaSelfEditReject, brahmaPrivilegeRequest, brahmaPrivilegeRequests, brahmaPrivilegeExecute, brahmaEvolutionLessons, brahmaAgentCard,
+  brahmaEvolutionMetrics, brahmaKnowledgeList, brahmaKnowledgeIngest, brahmaKnowledgeSearch, brahmaKnowledgeDelete, brahmaHostExecutorOps,
   getBrahmaToken, setBrahmaToken,
   type BrahmaExecution,
 } from '../services/BrahmaClient.ts';
@@ -282,6 +283,28 @@ export function renderBrahmaView(container: HTMLElement, cb: BrahmaViewCallbacks
     const r5 = row(); r5.append(privActionIn, privWhyIn, privReqBtn, privListBtn, privExecBtn);
     const r6 = row(); r6.append(lessonsBtn, cardBtn);
     c.append(r1, r2, r3, r4, r5, r6, o);
+  }
+
+  // 8l Knowledge Center + Host Executor ops + Evolution metrics (master acceptance)
+  {
+    const c = makeCard('📚', 'Knowledge Center · Host Executor · Evolution Metrics', 'Owner-private knowledge (lexical search, dedup by hash) · allowlisted host ops via Privilege Broker only · real derived metrics');
+    const o = out();
+    const kbTitle = input('Knowledge title'); const kbSource = input('Source e.g. notes/manual/url');
+    const kbText = input('Knowledge text to ingest (secret-like text is refused)');
+    const ingestBtn = btn('Ingest', true); const kbListBtn = btn('List'); const kbSearchBtn = btn('Search'); const kbQuery = input('Search query');
+    const kbDeleteBtn = btn('Delete by id'); const kbIdIn = input('Knowledge id');
+    const opsBtn = btn('Host ops'); const metricsBtn = btn('Evolution metrics');
+    ingestBtn.addEventListener('click', async () => { try { const d = await brahmaKnowledgeIngest(kbTitle.value.trim(), kbSource.value.trim(), kbText.value); o.textContent = d.ok ? `${d.deduped ? 'Duplicate — deduped to existing' : 'Ingested'}: ${d.item?.id} · ${d.item?.title}` : `Refused: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    kbListBtn.addEventListener('click', async () => { try { const d = await brahmaKnowledgeList(); o.textContent = d.ok && d.stats ? `${d.stats.items} item(s), ${d.stats.totalChars} chars\n` + (d.items || []).map((i) => `${i.id} · ${i.title} · ${i.source} · ${i.chars} chars`).join('\n') : `Failed: ${d.error || 'token required?'}`; } catch (e) { o.textContent = err(e); } });
+    kbSearchBtn.addEventListener('click', async () => { try { const d = await brahmaKnowledgeSearch(kbQuery.value.trim()); o.textContent = d.ok && d.hits ? `[${d.mode}] ` + d.hits.map((h) => `${h.title} (score ${h.score}): ${h.snippet.slice(0, 160)}`).join('\n') || 'No hits.' : `Failed: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    kbDeleteBtn.addEventListener('click', async () => { try { const d = await brahmaKnowledgeDelete(kbIdIn.value.trim()); o.textContent = d.ok ? 'Deleted.' : `Failed: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    opsBtn.addEventListener('click', async () => { try { const d = await brahmaHostExecutorOps(); o.textContent = d.ok && d.ops ? `Services allowlisted: ${d.servicesAllowlisted}, health origins: ${d.healthOriginsAllowlisted}\n` + d.ops.map((x) => `${x.op} ${x.mutating ? '[token]' : '[read]'} — ${x.description}`).join('\n') : 'Failed.'; } catch (e) { o.textContent = err(e); } });
+    metricsBtn.addEventListener('click', async () => { try { const d = await brahmaEvolutionMetrics(); o.textContent = d.ok && d.metrics ? `Runs ${d.metrics.runs.ok}/${d.metrics.runs.total} ok\nSelf-edits: ${JSON.stringify(d.metrics.selfEdits)}\nPrivileges: ${JSON.stringify(d.metrics.privileges)}\nLessons stored: ${d.metrics.lessonsStored}` : 'Failed.'; } catch (e) { o.textContent = err(e); } });
+    const r1 = row(); r1.append(kbTitle, kbSource, ingestBtn);
+    const r2 = row(); r2.append(kbText);
+    const r3 = row(); r3.append(kbQuery, kbSearchBtn, kbListBtn, kbDeleteBtn, kbIdIn);
+    const r4 = row(); r4.append(opsBtn, metricsBtn);
+    c.append(r1, r2, r3, r4, o);
   }
 
   // 8 Catalog: modules/agents/roadmap

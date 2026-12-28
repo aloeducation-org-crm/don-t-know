@@ -99,7 +99,8 @@ export async function githubCommits(owner: string, repo: string, branch?: string
   return { ok: true, commits: asArr(r.data).map((c) => {
     const commit = (c.commit || {}) as GhObj;
     const author = (commit.author || {}) as GhObj;
-    return { sha: String(c.sha || '').slice(0, 7), message: String(commit.message || '').split('\n')[0].slice(0, 140), author: String(author.name || c.author?.login || ''), date: String(author.date || ''), url: String(c.html_url || '') };
+    const topAuthor = (c.author || {}) as GhObj;
+    return { sha: String(c.sha || '').slice(0, 7), message: String(commit.message || '').split('\n')[0].slice(0, 140), author: String(author.name || topAuthor.login || ''), date: String(author.date || ''), url: String(c.html_url || '') };
   }) };
 }
 

@@ -40,7 +40,7 @@ async function getWorker(langs: string[]): Promise<unknown> {
   if (workerCache && workerCache.key === key) return workerCache.worker;
   if (workerCache) { try { await workerCache.worker.terminate(); } catch { /* ignore */ } workerCache = null; }
   const mod = await import('tesseract.js');
-  const Tesseract = (mod as { default?: typeof mod }).default || mod;
+  const Tesseract = (mod as unknown as { default?: typeof mod }).default || mod;
   const worker = await Tesseract.createWorker(langs.join('+'), 1, {
     langPath: ocrDataDir(),
     cacheMethod: 'none',

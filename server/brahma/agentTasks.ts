@@ -77,7 +77,8 @@ export function enqueueAgentTask(identity: BrahmaIdentity, agentId: string, titl
 async function pump(): Promise<void> {
   while (running < MAX_CONCURRENT && queue.length) {
     const next = queue.shift()!;
-    if (cancelledIds.has(next.task.id) || next.task.status === 'cancelled') { cancelledIds.delete(next.task.id); continue; }
+    const queuedStatus: string = next.task.status; // widened: cancelAgentTask mutates the shared record cross-function
+    if (cancelledIds.has(next.task.id) || queuedStatus === 'cancelled') { cancelledIds.delete(next.task.id); continue; }
     running++;
     try {
       // Yield so HTTP response returns queued state first.
@@ -88,12 +89,44 @@ async function pump(): Promise<void> {
 }
 export function queueStats() { return { queued: queue.length, running, maxConcurrent: MAX_CONCURRENT }; }
 
+/**
+ * Restart recovery: tasks persisted as 'running' when the process died are
+ * stale — reset to 'queued' with an evidence step. They are NOT auto-executed
+ * (identities are ephemeral tokens and are never persisted); when the caller
+ * supplies a live identity, recovered tasks are requeued into the pump.
+ * Called once at module load in mark-only mode.
+ */
+export function recoverStaleTasks(identity?: BrahmaIdentity): { recovered: string[]; requeued: string[] } {
+  const recovered: string[] = []; const requeued: string[] = [];
+  for (const t of getStore().agentTasks) {
+    if (t.status === 'running') {
+      t.status = 'queued';
+      t.steps.push('Recovered after process restart — stale running state reset to queued (execution resumes only with a live identity).');
+      t.updatedAt = new Date().toISOString();
+      recovered.push(t.id);
+    }
+    if ((recovered.includes(t.id) || t.status === 'queued') && identity && !queue.some((q) => q.task.id === t.id) && !cancelledIds.has(t.id)) {
+      queue.push({ identity, task: t });
+      requeued.push(t.id);
+    }
+  }
+  if (recovered.length || requeued.length) {
+    touch();
+    audit(identity?.id || 'system', identity?.role || 'agent', 'agent:task-recovery', 'info', `Recovered ${recovered.length} stale running task(s); requeued ${requeued.length} with live identity.`);
+    if (requeued.length) void pump();
+  }
+  return { recovered, requeued };
+}
+
+recoverStaleTasks(); // boot-time mark-only recovery
+
 export function cancelAgentTask(id: string): boolean {
   const t = getStore().agentTasks.find((x) => x.id === id);
   if (!t) return false;
+  const wasRunning = t.status === 'running'; // capture BEFORE mutating status (narrowing otherwise lies)
   if (t.status === 'queued') cancelledIds.add(id);
   t.status = 'cancelled';
-  t.steps.push(t.status === 'running' ? 'Cancel requested (applies after current deterministic step)' : 'Cancelled by owner');
+  t.steps.push(wasRunning ? 'Cancel requested (applies after current deterministic step)' : 'Cancelled by owner');
   t.updatedAt = new Date().toISOString(); touch();
   return true;
 }

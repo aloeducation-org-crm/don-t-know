@@ -46,7 +46,7 @@ export function executeCommand(identity: BrahmaIdentity, rawCommand: string, opt
   if (auth.decision === 'deny') return finish('blocked', `Denied by policy (${auth.rule.id}).`, auth.reason);
 
   if (auth.decision === 'need-approval') {
-    const approval = createApproval(identity, command, auth.rule.level, auth.rationale, { agentId: opts.agentId || 'orchestrator' });
+    const approval = createApproval(identity, command, auth.rule.level, auth.rule.rationale, { agentId: opts.agentId || 'orchestrator' });
     steps.push(step('approval', 'Approval required', 'blocked', `Approval ${approval.id} created for owner. Capability token will be issued on approval.`));
     return finish('awaiting-approval', `Awaiting owner approval (${auth.rule.level}).`, `Approval ID: ${approval.id}. Approve in BRAHMA → Approvals. Token (5-min, scoped): issued after approval via POST /api/brahma/approvals/${approval.id}/decide`);
   }

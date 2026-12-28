@@ -54,7 +54,7 @@ import { runSkillTest } from './sandboxRunner.ts';
 import { getStore, touch, newId, sha256, storeStats } from './store.ts';
 import type { SelfEditProposal, PrivilegeRecord, EvolutionRun } from './store.ts';
 import type { BrahmaIdentity } from './types.ts';
-import { createSnapshot } from './backup.ts';
+import { executeHostOperation } from './hostExecutor.ts';
 import { exportMemories } from './memoryEngine.ts';
 
 const execFileP = promisify(execFile);
@@ -255,7 +255,7 @@ export function compilePlan(steps: PlanStep[]): { ok: boolean; error?: string; w
   return { ok: true, waves };
 }
 
-export async function executePlan(identity: BrahmaIdentity, goal: string, steps: PlanStep[]): Promise<{
+export async function executePlan(identity: BrahmaIdentity, goal: string, steps: PlanStep[], opts: { timeoutMs?: number; retries?: number; cancelled?: boolean } = {}): Promise<{
   ok: boolean; error?: string; waves?: string[][]; results: Array<{ id: string; title: string; status: string; detail: string }>;
 }> {
   const compiled = compilePlan(steps);
@@ -270,25 +270,40 @@ export async function executePlan(identity: BrahmaIdentity, goal: string, steps:
   }
   audit(identity.id, identity.role, 'evolution:plan', 'allowed', `Plan compiled: ${waves.length} wave(s), ${steps.length} step(s). Goal: ${redactSecrets(String(goal)).slice(0, 120)}`);
   for (const wave of waves) {
+    if (opts.cancelled) {
+      for (const id of wave) if (!results.has(id)) results.set(id, { id, title: byId.get(id)!.title, status: 'cancelled', detail: 'Cancelled by request before execution (fail-closed stop).' });
+      continue;
+    }
     const runnable = wave.filter((id) => !(byId.get(id)!.dependsOn || []).some((d) => results.get(d)?.status !== 'completed'));
     const blockedByDep = wave.filter((id) => !runnable.includes(id));
     for (const id of blockedByDep) results.set(id, { id, title: byId.get(id)!.title, status: 'blocked-dependency', detail: 'A dependency did not complete; skipping (fail-closed chain).' });
-    // bounded parallelism within the wave
+    // bounded parallelism within the wave; per-step timeout + bounded retries (failed steps only)
+    const stepTimeoutMs = Math.max(50, Math.min(120_000, Math.floor(opts.timeoutMs || 30_000)));
+    const maxAttempts = 1 + Math.max(0, Math.min(2, Math.floor(opts.retries || 0)));
     for (let i = 0; i < runnable.length; i += MAX_WAVE_CONCURRENCY) {
       const chunk = runnable.slice(i, i + MAX_WAVE_CONCURRENCY);
       await Promise.all(chunk.map(async (id) => {
         const step = byId.get(id)!;
-        const tool = step.tool ? EVO_TOOLS.find((t) => t.name === step.tool) : routeTool(`${step.title} ${step.action}`);
-        if (!tool) { results.set(id, { id, title: step.title, status: 'failed', detail: `Unknown tool '${step.tool}'` }); return; }
-        const auth = authorize(identity, step.action || tool.actionText);
-        if (auth.decision === 'deny') { results.set(id, { id, title: step.title, status: 'denied', detail: auth.reason }); return; }
-        if (auth.decision === 'need-approval') { results.set(id, { id, title: step.title, status: 'needs-approval', detail: `Approval-level step not executed: ${auth.reason}` }); return; }
-        try {
-          const out = await tool.run(goal);
-          results.set(id, { id, title: step.title, status: 'completed', detail: redactSecrets(JSON.stringify(out)).slice(0, 400) });
-        } catch (e) {
-          results.set(id, { id, title: step.title, status: 'failed', detail: redactSecrets(String(e)).slice(0, 300) });
+        let last: { status: string; detail: string } | undefined;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+          const suffix = attempt > 1 ? ` (after ${attempt} attempts)` : '';
+          const tool = step.tool ? EVO_TOOLS.find((t) => t.name === step.tool) : routeTool(`${step.title} ${step.action}`);
+          if (!tool) { last = { status: 'failed', detail: `Unknown tool '${step.tool}'${suffix}` }; continue; }
+          const auth = authorize(identity, step.action || tool.actionText);
+          if (auth.decision === 'deny') { last = { status: 'denied', detail: auth.reason }; break; }
+          if (auth.decision === 'need-approval') { last = { status: 'needs-approval', detail: `Approval-level step not executed: ${auth.reason}` }; break; }
+          try {
+            const out = await Promise.race([
+              Promise.resolve().then(() => tool.run(goal)),
+              new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`step timeout (${stepTimeoutMs}ms)`)), stepTimeoutMs)),
+            ]);
+            last = { status: 'completed', detail: redactSecrets(JSON.stringify(out)).slice(0, 400) };
+            break;
+          } catch (e) {
+            last = { status: 'failed', detail: `${redactSecrets(String(e)).slice(0, 260)}${attempt < maxAttempts ? ' — retrying…' : suffix}` };
+          }
         }
+        results.set(id, { id, title: step.title, status: last!.status, detail: last!.detail });
       }));
     }
   }
@@ -297,6 +312,34 @@ export async function executePlan(identity: BrahmaIdentity, goal: string, steps:
   recordRun('plan', String(goal), `${ordered.filter((r) => r.status === 'completed').length}/${ordered.length} steps completed across ${waves.length} wave(s)`, ok);
   audit(identity.id, identity.role, 'evolution:plan', ok ? 'allowed' : 'denied', `Plan execution finished: ${ordered.map((r) => `${r.id}:${r.status}`).join(', ')}`);
   return { ok, waves, results: ordered };
+}
+
+/** Real derived metrics from persisted evolution runs/proposals/privileges (no fabricated telemetry). */
+export function evolutionMetrics(): {
+  runs: { total: number; ok: number; failed: number; byKind: Record<string, { total: number; ok: number }> };
+  selfEdits: Record<string, number>; privileges: Record<string, number>;
+  lessonsStored: number; generatedAt: string;
+} {
+  const store = getStore();
+  const byKind: Record<string, { total: number; ok: number }> = {};
+  let ok = 0;
+  for (const r of store.evolutionRuns) {
+    byKind[r.kind] = byKind[r.kind] || { total: 0, ok: 0 };
+    byKind[r.kind].total++;
+    if (r.ok) { byKind[r.kind].ok++; ok++; }
+  }
+  const countBy = <T extends { status: string }>(arr: T[]): Record<string, number> => {
+    const o: Record<string, number> = {};
+    for (const x of arr) o[x.status] = (o[x.status] || 0) + 1;
+    return o;
+  };
+  return {
+    runs: { total: store.evolutionRuns.length, ok, failed: store.evolutionRuns.length - ok, byKind },
+    selfEdits: countBy(store.selfEditProposals),
+    privileges: countBy(listPrivilegeRequests()),
+    lessonsStored: listMemories('operational').filter((m) => m.key.startsWith('lesson:')).length,
+    generatedAt: new Date().toISOString(),
+  };
 }
 
 // ---------------------------------------------------------------- Tree of Thoughts (bounded)
@@ -636,10 +679,15 @@ export function rejectSelfEdit(identity: BrahmaIdentity, proposalId: string): { 
 // (proposed content is registered in selfEditContent inside proposeSelfEdit)
 
 // ---------------------------------------------------------------- Privilege broker
-interface PrivHandler { name: string; match: RegExp; run: (identity: BrahmaIdentity) => Promise<unknown> }
+interface PrivHandler { name: string; match: RegExp; run: (identity: BrahmaIdentity, action: string, args: Record<string, unknown>) => Promise<unknown> }
 export const PRIVILEGE_HANDLERS: PrivHandler[] = [
-  { name: 'backup.snapshot', match: /backup|snapshot/i, run: async () => await createSnapshot('privilege-broker') },
+  { name: 'backup.snapshot', match: /backup|snapshot/i, run: async (identity) => await executeHostOperation(identity, 'backup.create') },
   { name: 'memory.export', match: /memory.*export|export.*memor/i, run: async () => ({ count: exportMemories().count }) },
+  { name: 'host:service.status', match: /service status|status.*service/i, run: async (identity, _action, args) => await executeHostOperation(identity, 'service.status', args) },
+  { name: 'host:service.restart', match: /restart.*service|service.*restart/i, run: async (identity, _action, args) => await executeHostOperation(identity, 'service.restart', args) },
+  { name: 'host:dns.verify', match: /\bdns\b/i, run: async (identity, _action, args) => await executeHostOperation(identity, 'dns.verify', args) },
+  { name: 'host:tls.verify', match: /\btls\b|certificate/i, run: async (identity, _action, args) => await executeHostOperation(identity, 'tls.verify', args) },
+  { name: 'host:app.health', match: /health check|app.*health|health.*app/i, run: async (identity, _action, args) => await executeHostOperation(identity, 'app.health', args) },
 ];
 
 export function requestPrivilege(identity: BrahmaIdentity, input: { action: string; justification: string; ttlSec?: number }): {
@@ -682,7 +730,7 @@ export function listPrivilegeRequests(): PrivilegeRecord[] {
   }).reverse();
 }
 
-export async function executePrivileged(identity: BrahmaIdentity, input: { action: string; capabilityToken: string }): Promise<{
+export async function executePrivileged(identity: BrahmaIdentity, input: { action: string; capabilityToken: string; args?: Record<string, unknown> }): Promise<{
   ok: boolean; error?: string; handler?: string; result?: unknown;
 }> {
   const action = String(input.action || '').trim();
@@ -696,7 +744,7 @@ export async function executePrivileged(identity: BrahmaIdentity, input: { actio
     audit(identity.id, identity.role, 'privilege:execute', 'denied', `Capability token refused for '${action.slice(0, 120)}': ${tok.reason}`);
     return { ok: false, error: `Capability token refused: ${tok.reason}` };
   }
-  const result = await handler.run(identity);
+  const result = await handler.run(identity, action, input.args && typeof input.args === 'object' ? input.args : {});
   const store = getStore();
   const rec = [...store.privilegeRequests].reverse().find((r) => r.action === action && r.status !== 'executed');
   if (rec) { rec.status = 'executed'; rec.executedAt = new Date().toISOString(); touch(); }

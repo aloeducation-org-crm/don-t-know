@@ -111,3 +111,18 @@ Baseline re-verified: 176 checks PASS (21+16+36+63+40), tsc(src) clean, build PA
 Tests: +62 evolution checks → **238 total PASS** (21+16+36+63+40+62). src tsc clean; build PASS; server-tsc baseline 29 pre-existing keys (evolution.ts contributes 0). Live smoke: agent card, ReAct trace w/ real lessons, guest 401, privilege pending, banned-path 400, plan waves completed.
 
 Still BLOCKED (unchanged): Server A deploy/audit (owner approval), Server B drill, Android build/device + Windows-PC install, restic/Ollama/voice models (Server A), Spotify/HA real creds, broker host executors for deploy/install (Server A procedures). "Control super admin" = broker only — never root, never self-granted.
+
+## Master acceptance pass (2026-12-28, on top of 1b2492f)
+
+Baseline re-verified: 238 checks PASS, src tsc clean, build PASS, HEAD 1b2492f. Full audit in docs/MASTER-PROJECT-AUDIT.md; acceptance accounting in docs/FINAL-PROJECT-ACCEPTANCE-REPORT.md (verified acceptance 3/15 groups = 20%; status PARTIALLY COMPLETE — not 100%, not production-ready).
+
+- **All 29 server TS errors fixed individually (29 → 0)**: agentTasks narrowing (capture-before-mutate), documents pdfjs type guard, github GhObj typing, ocr unknown-cast, orchestrator real bug (approval rationale was undefined → auth.rule.rationale), 20× router TS2783 runtime-identical refactors, gaps-test bug (`.item.id`), pngjs ambient test types. No strictness lowered.
+- **Host Executor** (`hostExecutor.ts`): allowlisted ops only (service.status/restart argv-exec, dns.verify resolve4→lookup fallback, tls.verify cert inspection, app.health SSRF-guarded by HOST_HEALTH_URLS, backup.create/verify). Broker handlers now dispatch into it (single-use token consumed at broker; executor re-validates args, timeouts, output cap, redaction, audit). Arbitrary shell impossible by construction.
+- **Knowledge Center** (`knowledge.ts`): owner-namespace ingest (text + document extraction), sha256 dedup, secret refusal, lexical search honestly labeled, owner delete/export; guest 401 in token mode. Card 8l.
+- **Evolution hardening**: plan per-step timeouts + bounded retries (failed steps, attempts counted) + cancellation flag; `evolutionMetrics()` real derived counters; broker execution accepts structured args.
+- **Agent-task restart recovery**: `recoverStaleTasks()` (boot mark-only; identity requeue when supplied).
+- Customer isolation, security batteries: unchanged PASS. Docs set completed: MASTER-PROJECT-AUDIT, FINAL-PROJECT-ACCEPTANCE-REPORT, KNOWN-LIMITATIONS, PRODUCTION-ACCEPTANCE-GATES, DISASTER-RECOVERY.
+
+Tests: +34 master checks → **272 total PASS** (21+16+36+63+40+62+34). tsc src clean, tsc server 0 errors, build PASS, npm audit 5 (breaking-major deferral unchanged).
+
+Still BLOCKED: Server A audit/deploy (owner approval), Server B drill, Ollama/voice/restic installs (Server A), real Spotify/HA creds, Android build/device + Windows-PC, PR-create API, MQTT listener, PostgreSQL backend. No PARTIAL/BLOCKED item marked PASS.

@@ -1,0 +1,80 @@
+# Final Project Acceptance Report — ALO BRAHMA / ALO AI Assistant
+
+Date: 2026-12-28 · Branch: `arena/0314df27-don-t-know`
+Starting commit: `1b2492f` → Final commit: this delivery (see git log; the pass that also fixed all 29 server TS errors, added Host Executor, Knowledge Center, evolution hardening, agent-task recovery, and this report set)
+
+## 1–6. Commits, branch, files, modules
+
+- **Starting commit:** `1b2492f` (Self-Evolution Engine pass) · **Previous baselines preserved:** `b44c052`, `8a2ec28`, `4cbbd9c`, `a92e966` — no working code removed.
+- **Files changed this pass:** `server/brahma/hostExecutor.ts` (new), `server/brahma/knowledge.ts` (new), `server/brahma/evolution.ts` (plan timeouts/retries/cancel, metrics, broker→executor handlers), `server/brahma/agentTasks.ts` (restart recovery), `server/brahma/router.ts` (TS2783 fixes + knowledge/metrics/executor routes + execute args), `server/brahma/store.ts` (knowledgeItems section), `server/brahma/{orchestrator,documents,github,ocr}.ts` (TS fixes, one real runtime bug), `server.ts` unchanged this pass, `src/services/BrahmaClient.ts` + `src/ui/BrahmaView.ts` (card 8l), `tests/brahma-master.test.ts` (new), `tests/brahma-gaps.test.ts` (test bug fix), `tests/pngjs.d.ts` (new), `tsconfig.server.json` (added previous pass; now 0 errors), `package.json` (test:brahma:master script), docs (this report, MASTER-PROJECT-AUDIT, KNOWN-LIMITATIONS, PRODUCTION-ACCEPTANCE-GATES, DISASTER-RECOVERY, IMPLEMENTATION-STATUS + SECURITY-ARCHITECTURE addenda).
+- **New modules:** Host Executor (restricted allowlisted host ops behind the broker), Knowledge Center. **Completed modules:** self-evolution hardening (timeout/retry/cancel/metrics), agent-task recovery. **No duplicate systems created** — executor, knowledge, and metrics extend the existing broker/store/memory.
+
+## 7–10. Tests, TypeScript, build, security
+
+| Suite | Checks |
+|---|---|
+| security (`test:brahma`) | 21 PASS |
+| integration | 16 PASS |
+| gaps | 36 PASS |
+| production | 63 PASS |
+| extensions | 40 PASS |
+| evolution | 62 PASS |
+| master (new) | 34 PASS |
+| **Total** | **272 PASS, 0 failed** |
+
+- **TypeScript (src):** clean. **TypeScript (server+tests):** **0 errors** (29 pre-existing individually investigated and fixed — table in MASTER-PROJECT-AUDIT.md; no strictness lowered, no broad suppressions; one narrow `unknown` cast and one ambient test-only `pngjs` declaration).
+- **Lint:** `npm run lint` = tsc (src) PASS.
+- **Build:** PASS.
+- **Dependency audit:** 5 vulnerabilities (1 moderate, 4 high) — breaking-major upgrade chains (exceljs/unzipper, pptxgenjs/image-size, uuid); deferred with plan, documented, not force-applied.
+- **Security results:** all security/production/evolution batteries pass (auth, RBAC/ABAC, injection, customer isolation, token replay/expiry, privilege-escalation refusal, banned-file protection, rollback, executor argument/SSRF guards).
+
+## 11. Real integration results
+
+Live-verified this pass and prior passes (each labeled with its environment): GitHub REST listings/clone/push-gate (real); PDF text + OCR extraction (real, local); Windows companion pairing protocol (real server, sandbox); snapshot create + isolated restore drill (repeated real PASS, latest sha recorded in BACKUP-RESTORE history); self-edit full cycle incl. live apply + rollback path (tests); broker→executor dispatch with honest systemctl failure in container (real execFile); DNS verify localhost (real). Stub-verified (labeled as such): Spotify OAuth/playback contracts, HA verified calls, Ollama client contract. Nothing stub-derived is presented as a real account/model/device result.
+
+## 12–13. Server A / Server B audit results
+
+**Not performed — BLOCKED on owner approval + access.** Read-only audit tooling exists and is ready (`ubuntu/audit-server-a.sh`, `GET /runtime/readiness`, enrolled-agent telemetry). No Server A values are claimed anywhere in this report. Deployment and failover remain owner-gated (PRODUCTION-ACCEPTANCE-GATES.md).
+
+## 14. Backup and restore evidence
+
+Snapshot create + isolated verify-restore drill: repeatedly PASS (latest this pass via executor `backup.create`/`backup.verify`: real snapshot + drill). Live data never overwritten. Restic encrypted drill: BLOCKED in sandbox (binary fetch egress denied); exact Server A commands in BACKUP-RESTORE.md; `BRAHMA_RUN_RESTIC_DRILL=1` gate test ready.
+
+## 15. Production deployment evidence
+
+**None — deployment NOT performed.** No production-changing action was taken. Gates checklist: PRODUCTION-ACCEPTANCE-GATES.md (all deploy gates currently BLOCKED on owner approval + Server A audit).
+
+## 16. Remaining blockers (exact)
+
+1. Server A audit values + production deployment (owner approval + access).
+2. Server B enrollment values + failover/failback drill (owner approval + hardware).
+3. Ollama real model (daemon+model install on Server A; lexical fallback meanwhile, honestly labeled).
+4. faster-whisper/Piper models (download egress BLOCKED here; install scripts ready).
+5. Restic binary + encrypted drill (same egress block; commands recorded).
+6. Real Spotify (owner Premium OAuth consent) and Home Assistant (instance token) credentials.
+7. Android Gradle build + device test; Windows-PC install acceptance (no SDK/device/Windows host here).
+8. PR-creation API in coding workspace; MQTT listener; PostgreSQL backend (documented design only).
+9. npm breaking-major dependency upgrades (deferred plan; Document Studio regression risk).
+
+## 17. Required owner actions
+
+1. Approve + run Server A read-only audit (`ubuntu/audit-server-a.sh`); share results for inventory.
+2. Set production secrets via 0600 env/systemd-creds (never in chat/git): `BRAHMA_OWNER_TOKEN`, provider keys, `GITHUB_TOKEN`, HA/Spotify, `HOST_EXECUTOR_SERVICES`, `HOST_HEALTH_URLS`.
+3. Approve deployment window + rollback plan (PRODUCTION-ACCEPTANCE-GATES.md) before any deploy.
+4. Install Ollama + one small model; set `OLLAMA_URL`/`EMBED_MODEL`; run voice/restic installs from `ubuntu/` scripts.
+5. Provide physical Android device (or emulator+SDK) and a Windows PC for companion acceptance.
+6. Approve Server B drill window after A audit; keep failover disabled until drill passes.
+
+## 18. Exact percentage of verified acceptance criteria
+
+Per §30 groups A–O (15 groups), strict VERIFIED requires full evidence:
+
+- **VERIFIED (3/15):** A Repository · E Self-Evolution · K Customer Isolation
+- **PARTIAL (10/15):** B AI Core · C Memory · D Agents · F Coding · G Host Executor · I Server Management · J Disaster Recovery · L Voice/Documents (documents verified; audio blocked) · M External Integrations · N Dashboard
+- **BLOCKED (2/15):** H Hosting (real staging deploy) · O Production (approved deployment)
+
+**Verified acceptance = 3/15 = 20%.** Implementation coverage (code exists and is wired/tested at module level) is substantially higher — 18/20 product capabilities have real implementations (MASTER-PROJECT-AUDIT.md) — but acceptance percentage counts only fully evidenced groups, per instructions.
+
+## Final status: **PARTIALLY COMPLETE** (with BLOCKED production gates)
+
+Not "100% VERIFIED", not "PRODUCTION READY" — those labels are prohibited while mandatory criteria (real provider model, Server A audit/deployment, Server B drill, device acceptance, real OAuth accounts) remain unverified. The codebase is secure, tested (272 checks), type-clean (src + server), build-green, and ready for the owner-gated production stages listed above.
