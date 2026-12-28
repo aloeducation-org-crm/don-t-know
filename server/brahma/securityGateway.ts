@@ -12,7 +12,7 @@ import { audit } from './audit.ts';
 
 const OWNER_TOKEN = process.env.BRAHMA_OWNER_TOKEN || '';
 const OPERATOR_TOKEN = process.env.BRAHMA_OPERATOR_TOKEN || '';
-const TOKEN_SECRET = process.env.BRAHMA_TOKEN_SECRET || OWNER_TOKEN || 'brahma-dev-secret-change-me';
+const TOKEN_SECRET = process.env.BRAHMA_TOKEN_SECRET || OWNER_TOKEN || crypto.randomBytes(32).toString('hex');
 
 export function authMode(): 'token' | 'dev-open' {
   return OWNER_TOKEN ? 'token' : 'dev-open';

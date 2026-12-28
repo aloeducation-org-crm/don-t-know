@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import { createZaraCapabilitiesRouter, getMemoryContextSummary } from './server/zaraCapabilities.ts';
 import { createBrahmaRouter } from './server/brahma/router.ts';
-import { productionAuthGuard } from './server/brahma/securityGateway.ts';
+import { productionAuthGuard, resolveIdentity, scanPromptInjection } from './server/brahma/securityGateway.ts';
+import { audit } from './server/brahma/audit.ts';
 import { agentCard } from './server/brahma/evolution.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -79,7 +80,24 @@ interface McpProjectNamespace {
   auditLog: McpAuditEntry[];
 }
 
-const REGISTRY_FILE = '/tmp/alo-mcp-gateway-registry.json';
+const REGISTRY_FILE = process.env.ALO_MCP_REGISTRY_FILE || '/tmp/alo-mcp-gateway-registry.json';
+
+function shellQuote(arg: string): string {
+  return `'${String(arg).replace(/'/g, `'\\''`)}'`;
+}
+
+function requireOwnerOrOperator(req: Request, res: Response, next: () => void): void {
+  const identity = resolveIdentity(req);
+  if (identity.role === 'guest') {
+    audit(identity.id, identity.role, `${req.method} ${req.path}`, 'denied', 'Unauthenticated request blocked.');
+    res.status(401).json({
+      error: 'Owner/operator token required. Set BRAHMA_OWNER_TOKEN on the server.',
+      code: 'AUTH_REQUIRED',
+    });
+    return;
+  }
+  next();
+}
 
 function defaultNamespaces(): McpProjectNamespace[] {
   return [
@@ -242,7 +260,7 @@ app.get('/api/server/health', (_req: Request, res: Response) => {
 });
 
 // Real AI Assistant (Gemini Helium + Live Google Search Grounding)
-app.post('/api/assistant', async (req: Request, res: Response) => {
+app.post('/api/assistant', requireOwnerOrOperator, async (req: Request, res: Response) => {
   const rawPrompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
   const lang = req.body?.lang === 'en-US' ? 'en-US' : 'bn-BD';
   const lockedProjectId = typeof req.body?.lockedProjectId === 'string' ? req.body.lockedProjectId.trim() : '';
@@ -257,17 +275,11 @@ app.post('/api/assistant', async (req: Request, res: Response) => {
   }
 
   // Zero-Trust Prompt Injection Defense before invoking Gemini
-  const piScan = scanPromptInjection(rawPrompt, 'owner');
-  if (!piScan.safe) {
-    const reason = piScan.blockedRules.map((r) => `${r.id}: ${r.reason}`).join('; ');
-    appendAudit({
-      actor: 'assistant-route',
-      role: 'owner',
-      action: 'assistant_prompt_guard',
-      target: 'gemini-helium',
-      decision: 'blocked_injection',
-      evidence: reason,
-    });
+  const piScan = scanPromptInjection(rawPrompt);
+  if (piScan.blocked) {
+    const reason = piScan.findings.join('; ');
+    const identity = resolveIdentity(req);
+    audit(identity.id, identity.role, 'assistant_prompt_guard', 'denied', reason);
     res.status(403).json({
       error:
         lang === 'bn-BD'
@@ -377,7 +389,7 @@ app.post('/api/assistant', async (req: Request, res: Response) => {
 });
 
 // ---------- Server-Side Zara Female Voice TTS (gemini-3.8-flash-lite-tts, v1beta) ----------
-app.post('/api/tts', async (req: Request, res: Response) => {
+app.post('/api/tts', requireOwnerOrOperator, async (req: Request, res: Response) => {
   const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
   const lang = req.body?.lang === 'en-US' ? 'en-US' : 'bn-BD';
   if (!rawText) {
@@ -457,7 +469,7 @@ app.get('/api/mcp/projects', (_req: Request, res: Response) => {
   });
 });
 
-app.post('/api/mcp/projects', (req: Request, res: Response) => {
+app.post('/api/mcp/projects', requireOwnerOrOperator, (req: Request, res: Response) => {
   const slug = sanitizeSlug(req.body?.id || req.body?.slug || '');
   if (!slug) {
     res.status(400).json({ error: 'Valid project slug required (lowercase letters, digits, - or _).' });
@@ -515,7 +527,7 @@ app.post('/api/mcp/projects', (req: Request, res: Response) => {
   res.status(201).json({ project: proj, created: true });
 });
 
-app.post('/api/mcp/:projectId/invoke', (req: Request, res: Response) => {
+app.post('/api/mcp/:projectId/invoke', requireOwnerOrOperator, (req: Request, res: Response) => {
   const projectId = sanitizeSlug(String(req.params.projectId || ''));
   const proj = namespaces.find((n) => n.id === projectId);
   if (!proj) {
@@ -578,7 +590,7 @@ app.post('/api/mcp/:projectId/invoke', (req: Request, res: Response) => {
     namespace: proj.namespacePath,
     mcpPort: proj.mcpPort,
     sandboxMode: proj.sandboxMode,
-    ubuntuCommand: `sudo alo-project task ${proj.id} "${instruction.replace(/"/g, '\\"')}"`,
+    ubuntuCommand: `sudo alo-project task ${shellQuote(proj.id)} ${shellQuote(instruction)}`,
     variant,
     audit: auditEntry,
     note: 'Staged inside this Virtual MCP Gateway namespace (isolated from other projects). Run the printed alo-project command on your Ubuntu host or attach your live Ubuntu daemon URL to execute on remote files.',
@@ -600,7 +612,7 @@ app.get('/api/mcp/:projectId/audit', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/mcp/:projectId/variants/:variantId/cleanup', (req: Request, res: Response) => {
+app.post('/api/mcp/:projectId/variants/:variantId/cleanup', requireOwnerOrOperator, (req: Request, res: Response) => {
   const projectId = sanitizeSlug(String(req.params.projectId || ''));
   const variantId = String(req.params.variantId || '');
   const proj = namespaces.find((n) => n.id === projectId);
