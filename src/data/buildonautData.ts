@@ -18,7 +18,7 @@ export type StationId =
   | 'lab-games-pad'
   | 'skills-oss-hub';
 
-export type DirectoryTab = 'brahma' | 'hub' | 'ubuntu' | 'weekly' | 'videos' | 'skills' | 'repos' | 'links';
+export type DirectoryTab = 'hub' | 'brahma' | 'ubuntu' | 'weekly' | 'videos' | 'skills' | 'repos' | 'links';
 
 export type RepoDomain =
   | 'Buildonaut'

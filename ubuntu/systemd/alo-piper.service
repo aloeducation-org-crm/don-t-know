@@ -1,0 +1,22 @@
+[Unit]
+Description=ALO BRAHMA Piper TTS service (loopback)
+After=network.target
+
+[Service]
+Type=simple
+User=alo-brahma
+WorkingDirectory=/opt/alo-voice
+Environment=PIPER_HOST=127.0.0.1
+Environment=PIPER_PORT=8012
+Environment=PIPER_BIN=/opt/alo-voice/piper/piper
+Environment=PIPER_VOICES_DIR=/opt/alo-voice/voices
+ExecStart=/usr/bin/python3 /opt/alo-voice/piper-service.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/tmp
+
+[Install]
+WantedBy=multi-user.target

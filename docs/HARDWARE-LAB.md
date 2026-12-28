@@ -1,0 +1,2 @@
+# Hardware Lab
+Verified component DB (COMPONENTS): Uno/ESP32/DHT11/HC-SR04/SSD1306/relay/servo/PIR with voltage, pins, notes, source. checkWiring blocks guidance on 5V→3.3V echo danger (divider adds warning), pinConflictCheck flags duplicates + ESP32 strapping pins. Regression: ESP32+HC-SR04 danger / divider warning / PIR safe — tests/brahma-security.test.ts. Firmware generation reuses /api/hardware/workflow. Unknown parts = UNVERIFIED, never presented as fact. Power/current math: use datasheet per component; no invented specs.

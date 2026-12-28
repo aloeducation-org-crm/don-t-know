@@ -1,0 +1,2 @@
+# Android Companion
+Server-side protocol LIVE: pair (platform=android) → heartbeat → revoke; same HMAC scheme. App itself: BLOCKED — requires Android SDK + physical device. Build spec: Kotlin/Flutter app, pairing flow, Termux/Tasker bridge already queueable via legacy /api/android/*, official permission prompts, no covert monitoring, call/SMS only with platform permissions + consent law. Existing queue (Zara android) feeds events; canonical registry = BRAHMA devices.

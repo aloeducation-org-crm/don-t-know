@@ -1,0 +1,21 @@
+[Unit]
+Description=ALO BRAHMA faster-whisper STT service (loopback)
+After=network.target
+
+[Service]
+Type=simple
+User=alo-brahma
+WorkingDirectory=/opt/alo-voice
+Environment=WHISPER_HOST=127.0.0.1
+Environment=WHISPER_PORT=8011
+Environment=WHISPER_MODEL=base
+ExecStart=/opt/alo-voice/venv/bin/python3 /opt/alo-voice/whisper-service.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadOnlyPaths=/opt/alo-voice
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,4 @@
+# Ubuntu Server Agent
+Protocol (serverAgent.ts): owner pairs device (POST /servers/pair → secret shown once, stored hashed server-side; agent keeps secret in 0600 config). Heartbeat: proof=HMAC-SHA256(key=sha256(secret), `${deviceId}.${tsMs}`) hex, 5-min replay window; wrong proof → 401 (live-tested). Revoke anytime.
+Telemetry probes are real (os.*, fs.statfs, systemctl is-active on allowlist [nginx,docker,postgresql,mysql,mariadb,redis,ollama,ssh,alo-brahma], docker ps) each with {value,source,status,ts}; unavailable stays unavailable. No shell, no root: dedicated user `alo`, systemd unit ubuntu/systemd/alo-brahma.service.
+Run an agent loop on Server A: cron/systemd timer every 60s POST /servers/heartbeat with fresh proof (template logic in serverAgent.expectedProof). Server B: pair as platform=server-b after fresh audit; no failover until drill passes.

@@ -1598,16 +1598,15 @@ button {
   white-space: nowrap;
 }
 
-.bh-brahma-hero {
-  background: linear-gradient(125deg, rgba(8, 22, 42, 0.96) 0%, rgba(12, 30, 52, 0.94) 55%, rgba(40, 19, 10, 0.92) 100%);
-  border: 1px solid rgba(56, 189, 248, 0.45);
-  border-left: 4px solid #f97316;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(34, 211, 238, 0.25);
-  color: #f1f5f9;
-  font-size: 12.5px;
-  line-height: 1.5;
-  margin-bottom: 12px;
-}
+/* ===== ALO BRAHMA ===== */
+.bh-brahma-appr-btns { flex-wrap: wrap; }
+.brahmavoice-standby { color: #f5c518; }
+.brahmavoice-listening { color: #22d3ee; }
+.brahmavoice-processing { color: #a78bfa; }
+.brahmavoice-executing { color: #34d399; }
+.brahmavoice-approval-required { color: #fb923c; }
+.brahmavoice-error { color: #f43f5e; }
+.brahmavoice-muted { color: #94a3b8; }
 
 
 

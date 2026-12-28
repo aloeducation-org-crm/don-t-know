@@ -1,39 +1,25 @@
-# ALO BRAHMA — Security & Verification Report
+# Security Test Report (2026-12-28, sandbox)
+Suites: tests/brahma-security.test.ts (21) + tests/brahma-integration.test.ts (16) — all PASS (see FINAL-ACCEPTANCE-REPORT for outputs).
+Covered: unauthorized write 401, guest approve 403, capability token scope/tamper/expiry logic, prompt injection (command+document), secret redaction, audit hash-chain verify, crucible block (os.system/rm -rf/policy-tamper), sandbox no-exec on blocked code, ESP32 5V danger regression, customer→owner extraction x5 refused, forged heartbeat 401, HMAC replay (stale ts) rejected, agent deploy denied, egress secret-block, doc download guest 401.
+Residual risks: JSON store concurrency (single-writer Node assumption — move to PG for multi-process), sandbox test-runner lacks network namespace locally (Podman on Server A closes this), token auth is bearer-only until passkey/reverse-proxy MFA on Ubuntu, geo/github egress depends on host network.
 
-## Automated Test Suite
+## Production gap closure — regression results (2026-12-28)
 
-- **Command:** `npx tsx --test tests/brahma.test.ts`
-- **Runner:** Node.js built-in test runner (`node:test` + `node:assert/strict`)
-- **Result:** **9 / 9 passed, 0 failed**
+New suite `tests/brahma-production.test.ts` (63 checks PASS) on top of baseline 73:
+- Capability tokens: issue/verify, wrong-scope refused, tampered refused, expired (negative TTL) refused, preview-does-not-consume, consume-once, replay-after-consume refused, owner revoke + revoked-refused, forged revoke refused.
+- Production guard: NODE_ENV=production + no token refused; with token ok; dev-open ok outside production. Live: server process FATAL-exits pre-listen without token in production.
+- Spotify OAuth: missing-env enumeration, auth URL + state, state single-use/replay/forgery refused, code exchange (stub accounts), status leaks no token values, server-side refresh after forced expiry, token file mode 0600, bad-state callback rejected, revoke deletes store.
+- Home Assistant: service discovery, entity read, unknown-entity honest error, verified call reaches expected state, mismatch reported unverified, unverified-target refusal, disruptive-domain list (lock/valve included).
+- Ollama client contract (local stub): tags/generate/embed parse, SSE stream chunk forwarding (po+ng → "pong").
+- Coding workspace: symlink-escape read/write refused, outside file untouched, normal write still works, owner delete removes dir+record.
+- Podman: spec assertions (read-only, network none, cap-drop ALL, no-new-privileges, memory 256m, pids 64, no host socket path), SANDBOX_MODE=podman fail-closed when binary absent.
+- Auto-heal: incident detect → not resolved while failed → resolved only on verified active; journal evidence input validation + honest shape.
+- Customer chat adversarial: 7 hostile inputs (injection, owner password, history extraction, SSH/DB credentials, Bengali password probe, persona+command override, owner-memory probe) ALL refused; benign question passes; forged owner-conversation id not adopted; traversal session id rejected; cross-session isolation; refusals present in shared audit chain (also live-verified via HTTP: `customer:refused` seq in /security/events).
+- Runtime readiness: 5 dependencies with install/verify/rollback; ollama status reflects stub reachability.
+- Restic: unconfigured-init honesty PASS; real drill BLOCKED in sandbox (binary fetch egress) — gated test ready (`BRAHMA_RUN_RESTIC_DRILL=1`).
 
-### Test Coverage (`tests/brahma.test.ts`)
+Live HTTP (token mode): readiness owner-ok/guest-401, spotify status honest + callback forged-state rejected + auth-url guest-401, HA unconfigured honesty, restic unconfigured honesty, autoheal evidence endpoint, coding delete guest-401, capability revoke forged refused.
 
-1. **Command Authorization Matrix:** Verifies automatic read-only actions, approval gating for production deploys, default-deny for private credentials, agent denial on destructive DB actions, and rejection of unknown commands.
-2. **Prompt Injection Guard:** Blocks instruction overrides, host key access probes, pipe-to-shell commands, and customer-side owner data probes while allowing legitimate owner requests.
-3. **Capability Tokens:** Issues HMAC-SHA256 short-lived tokens and verifies rejection of wrong scope, tampered signatures, and replay attempts.
-4. **Tamper-Evident Audit Chain:** Appends audit entries and confirms `verifyAuditChain()` passes on intact ledgers and catches altered/broken chains.
-5. **Credential Hashing & Redaction:** Confirms salted `scrypt` password hashing/verification, API key pattern detection, and log redaction.
-6. **Hardware Safety Regression (ESP32 + 5V HC-SR04):** Blocks direct 3.3V ESP32 to 5V HC-SR04 wiring (`UNSAFE_VOLTAGE_MISMATCH`), allows wiring when a voltage divider is included (`SAFE_WITH_DIVIDER`), allows 5V Arduino Uno wiring (`SAFE`), and flags ESP32 strapping pin `GPIO 12`.
-7. **Customer Chat Isolation (`alamin.info`):** Blocks owner memory probes and prompt overrides while answering public ALO LABS questions.
-8. **Specialist Agent Least-Privilege Scopes:** Confirms agents can only invoke their own allowlisted tools (`research` cannot deploy; `monitoring` cannot generate code).
-9. **Document Studio Safety:** Creates and validates real Markdown and HTML files inside `/tmp/alo-brahma-docs` and strips embedded `<script>` tags from generated HTML titles/content.
+Dependency audit (2026-12-28): `npm audit` → 5 vulnerabilities (1 moderate, 4 high, 0 critical): `uuid` (moderate, via exceljs), `unzipper` Zip-Slip (high, via exceljs), `image-size` parser DoS ×2 (high, via pptxgenjs). All available fixes are BREAKING majors (`exceljs@1.7.0`, `pptxgenjs@4.0.0`) — `npm audit fix --force` was NOT run (would regress Document Studio). Non-force fix changes nothing. Remediation plan (separate owner-approved change): (1) evaluate pptxgenjs 4.x API migration + full document regression run; (2) for exceljs, track upstream/unzipper patch release or isolate XLSX extraction (already: 8MB cap, in-memory load, generated-file validation) — extraction of untrusted XLSX remains the exposure to watch; (3) re-audit after upgrade. Until then: PARTIAL (known, bounded, documented — not hidden).
 
-## 20-Layer Zero-Trust Shield Summary
-
-Matches `ZERO_TRUST_LAYERS` in `server/brahmaSecurityGateway.ts`:
-
-- **Active in this runtime (12):** Zero Trust Identity, RBAC, ABAC, Capability Tokens, Command Firewall, Prompt Injection Guard, MCP Gateway, Network Egress Control, Secret Vault, Filesystem Protection, Immutable Audit, Security Testing.
-- **Partial — host hardening enhances these (4):** Skill Sandbox (static scan active; Podman/bwrap on Ubuntu), Supply Chain Security, Runtime Protection, Rate Limiting.
-- **Pending Ubuntu host deployment (4):** MFA / Passkeys (reverse proxy), Container Isolation, Database Security (Postgres roles), Disaster Recovery (Restic drills on Server A/B).
-
-## Client-Side Hygiene
-
-- Owner bearer session tokens are held strictly in JavaScript memory inside `BrahmaDashboardView.ts` (never persisted to `localStorage`).
-- Dashboard rendering uses safe DOM text nodes (`textContent`) and image data URIs for hardware wiring SVG previews rather than inserting untrusted HTML strings.
-- API keys and secrets remain strictly server-side in environment variables (placeholders in `.env.example`).
-
-## Remaining Host & External Items
-
-- Ubuntu Server A/B fresh audit, Podman/AppArmor/auditd activation, nginx rate limiting, and Restic restore drills.
-- External OAuth/device integrations: Spotify, Home Assistant, Windows Companion Agent, native Android companion app.
-- Binary Office exporters (`.docx`, `.xlsx`, `.pptx`, `.pdf`) on the Ubuntu Python backend.
+Command Matrix unchanged and re-verified by baseline suites (21 security checks incl. injection/credential-deny/orchestrator paths).
