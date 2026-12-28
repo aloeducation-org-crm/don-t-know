@@ -91,3 +91,23 @@ Baseline re-verified: 164 checks PASS (21+16+36+63+28), tsc clean, build PASS at
 Tests: +12 companion/audit checks → **176 total PASS** (21+16+36+63+40). tsc clean. Build PASS. Live: Windows agent pair/heartbeat/revoke cycle real; snapshot drill real; `/ready` chain `ok:true` after fix.
 
 Still BLOCKED (unchanged): Windows-PC install acceptance, Android Gradle build + physical-device test, Server A deployment + audit values (owner approval), Server B drill (owner approval + hardware), restic encrypted drill (sandbox egress; binary install on Server A), Ollama real model + voice models (Server A), Spotify/HA real connections (owner credentials). No PARTIAL/BLOCKED item marked PASS; companions moved source-missing → **source-complete, protocol-verified (Windows) / scaffold (Android), build+device BLOCKED**.
+
+## Self-Evolution Engine (2026-12-28, on top of a92e966)
+
+Baseline re-verified: 176 checks PASS (21+16+36+63+40), tsc(src) clean, build PASS at a92e966. New work: AI self-rewrite + evolution + privilege broker — implemented inside the standing security constitution (no root, no self-grant, gateway-first). Full design: docs/SELF-EVOLUTION.md.
+
+- **ReAct loop** (`runReAct`): bounded (≤8 steps) Thought→Action→Observation over allowlisted read-only tools; every step policy-authorized; injection goal refused pre-execution. Tool selection = deterministic keyword routing (honestly NOT claimed as LLM tool-choice).
+- **Planner DAG** (LLMCompiler/ReWOO patterns): compile with cycle/unknown-dep refusal; wave execution, ≤3 parallel per wave; approval-level steps skipped, dependents blocked fail-closed.
+- **Tree-of-Thoughts (bounded ≤5 beams)**: deterministic scoring; denied actions −999 (never win); winner returned, never auto-executed.
+- **Self-Refine** (text + code): revision accepted ONLY on verifier-score improvement (Crucible scan + sandbox execution for code — per the self-correction-limits paper). Injection text refused outright.
+- **Reflexion lessons**: episodic memory (`lesson:` operational keys in the ONE memory system); secret-like lessons refused on raw input.
+- **Tiered working memory** (MemGPT + Lost-in-the-Middle): first/last/pinned survive eviction.
+- **Voyager skill evolution**: `evolveSkill` → Crucible stage + sandbox test; promotion stays owner-only.
+- **Self-edit pipeline**: propose → isolated repo copy → baseline-diff server type-check (`tsconfig.server.json`, new; 29 pre-existing error keys disclosed — gate = zero NEW errors) → owner approval + single-use token → live apply → re-verify → byte-exact rollback on failure. Banned: gateway/policy/audit/approvals/types/server.ts/vite.config/package.json/.env/data/.git/node_modules + traversal/absolute.
+- **Privilege broker**: request (auto-level refused as unnecessary; denied-level refused outright) → owner-only decide → single-use token → registered handlers (`backup.snapshot`, `memory.export` real). Deploy/install/firewall actions → honest "no executor in this environment", token NOT consumed, nothing claimed. Agent self-grant impossible (owner-only decideApproval).
+- **A2A discovery**: `GET /.well-known/agent.json` + `/api/brahma/agent-card` (no secrets; declares gateway-mediated model). Dashboard card 8k wires everything.
+- New policy matrix rows: `evolution-auto` (auto), `self-edit-propose` (auto), `self-edit-apply` (approval), `privilege-request` (approval). Store sections: `selfEditProposals`, `privilegeRequests`, `evolutionRuns` (additive migrate, version stays 2).
+
+Tests: +62 evolution checks → **238 total PASS** (21+16+36+63+40+62). src tsc clean; build PASS; server-tsc baseline 29 pre-existing keys (evolution.ts contributes 0). Live smoke: agent card, ReAct trace w/ real lessons, guest 401, privilege pending, banned-path 400, plan waves completed.
+
+Still BLOCKED (unchanged): Server A deploy/audit (owner approval), Server B drill, Android build/device + Windows-PC install, restic/Ollama/voice models (Server A), Spotify/HA real creds, broker host executors for deploy/install (Server A procedures). "Control super admin" = broker only — never root, never self-granted.

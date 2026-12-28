@@ -41,6 +41,7 @@ import { resticInit, resticBackup, resticSnapshots, resticRestore, resticCheck }
 import { deleteWorkspace } from './codingWorkspace.ts';
 import { runtimeReadiness } from './runtimeReadiness.ts';
 import { revokeCapabilityToken } from './securityGateway.ts';
+import { runReAct, executePlan, exploreCandidates, selfRefineText, selfRefineCode, evolveSkill, recallLessons, proposeSelfEdit, listSelfEditProposals, applySelfEdit, rejectSelfEdit, requestPrivilege, listPrivilegeRequests, executePrivileged, agentCard } from './evolution.ts';
 
 function id(req: Request): BrahmaIdentity { return resolveIdentity(req); }
 function denyWrite(identity: BrahmaIdentity, res: Response): boolean {
@@ -716,6 +717,68 @@ export function createBrahmaRouter(): Router {
     const out = deleteWorkspace(String(req.params.wsid));
     res.status(out.ok ? 200 : 404).json({ ok: out.ok, error: out.error });
   });
+
+  // ===== Self-Evolution Engine (ReAct / planner DAG / ToT / Self-Refine / self-edit / privilege broker) =====
+  r.post('/evolution/react', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = await runReAct(identity, String(req.body?.goal || ''), { maxSteps: req.body?.maxSteps });
+    res.status(out.ok ? 200 : 400).json(out);
+  });
+  r.post('/evolution/plan', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = await executePlan(identity, String(req.body?.goal || ''), Array.isArray(req.body?.steps) ? req.body.steps : []);
+    res.status(out.ok ? 200 : 400).json({ ok: out.ok, error: out.error, waves: out.waves, results: out.results });
+  });
+  r.post('/evolution/tot', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = exploreCandidates(identity, String(req.body?.goal || ''), Array.isArray(req.body?.candidates) ? req.body.candidates : [], { maxBeams: req.body?.maxBeams });
+    res.status(out.ok ? 200 : 400).json(out);
+  });
+  r.post('/evolution/refine', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = selfRefineText(identity, String(req.body?.text || ''), { maxIters: req.body?.maxIters, requiredIncludes: req.body?.requiredIncludes, bannedPatterns: req.body?.bannedPatterns });
+    res.status(out.ok ? 200 : 400).json(out);
+  });
+  r.post('/evolution/refine-code', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = await selfRefineCode(identity, String(req.body?.code || ''), String(req.body?.language || 'python'), { maxIters: req.body?.maxIters });
+    res.status(out.ok ? 200 : 400).json(out);
+  });
+  r.post('/evolution/skill', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = await evolveSkill(identity, { name: String(req.body?.name || ''), description: String(req.body?.description || ''), language: String(req.body?.language || 'python'), code: String(req.body?.code || '') });
+    res.status(out.ok ? 200 : 400).json(out);
+  });
+  r.get('/evolution/lessons', (req, res) => res.json({ ok: true, lessons: recallLessons(String(req.query.q || ''), Number(req.query.limit || 10)) }));
+  r.post('/evolution/self-edit/propose', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = await proposeSelfEdit(identity, { targetPath: String(req.body?.targetPath || ''), content: String(req.body?.content ?? ''), rationale: String(req.body?.rationale || '') });
+    res.status(out.ok ? 201 : 400).json({ ok: out.ok, error: out.error, proposal: out.proposal });
+  });
+  r.get('/evolution/self-edit/proposals', (req, res) => res.json({ ok: true, proposals: listSelfEditProposals(Number(req.query.limit || 20)) }));
+  r.post('/evolution/self-edit/:id/apply', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = await applySelfEdit(identity, String(req.params.id), String(req.body?.capabilityToken || ''));
+    if (out.needsApproval) { res.status(403).json({ ok: false, needsApproval: true, approvalId: out.approvalId, error: out.error }); return; }
+    res.status(out.ok ? 200 : 400).json({ ok: out.ok, error: out.error, proposal: out.proposal });
+  });
+  r.post('/evolution/self-edit/:id/reject', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = rejectSelfEdit(identity, String(req.params.id));
+    res.status(out.ok ? 200 : 403).json({ ok: out.ok, error: out.error, proposal: out.proposal });
+  });
+  r.post('/privilege/request', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = requestPrivilege(identity, { action: String(req.body?.action || ''), justification: String(req.body?.justification || ''), ttlSec: req.body?.ttlSec });
+    res.status(out.ok ? 201 : 400).json({ ok: out.ok, error: out.error, record: out.record, approvalId: out.approvalId, note: out.ok ? 'Pending owner decision. The AI cannot self-grant; approve in Approvals to receive a single-use capability token.' : undefined });
+  });
+  r.get('/privilege/requests', (_req, res) => res.json({ ok: true, requests: listPrivilegeRequests() }));
+  r.post('/privilege/execute', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = await executePrivileged(identity, { action: String(req.body?.action || ''), capabilityToken: String(req.body?.capabilityToken || '') });
+    res.status(out.ok ? 200 : 400).json(out);
+  });
+  r.get('/agent-card', (req, res) => res.json(agentCard(`${req.protocol}://${req.get('host')}`)));
 
   // ===== Restic backup operations (encrypted repo; restore isolated only) =====
   r.post('/backup/restic/init', async (req, res) => {

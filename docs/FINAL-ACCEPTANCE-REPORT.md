@@ -87,3 +87,20 @@ Backup §9: real isolated snapshot restore drill PASS live (snapshot `9b1223b0�
 Dependency security: pdfjs-dist 3.11.174 → 4.4.168 (fixes high arbitrary-JS-execution CVE on untrusted PDFs; `isEvalSupported:false` enforced). Remaining 5 `npm audit` vulns are breaking-major upgrades (exceljs/pptxgenjs/uuid chains) — deferred with plan, not force-applied.
 
 BLOCKED unchanged: Server A production deployment + audit (owner approval), Server B failover drill (owner approval + hardware), Windows-PC install, Android build/device, restic/Ollama/voice-model installs (Server A), Spotify/HA real credentials. No prior PASS regressed; nothing marked PASS without evidence.
+
+## Addendum — Self-Evolution Engine (2026-12-28, on top of a92e966)
+
+Starting commit `a92e966` → this commit (see git log). Baseline re-verified: 176 checks PASS, tsc(src) clean, build PASS. Final: **238 checks PASS** (21+16+36+63+40+62), src tsc clean, build PASS, lint = tsc PASS. Full design + endpoint list: `docs/SELF-EVOLUTION.md`.
+
+Movement (all inside the no-root / gateway-first constitution):
+- **ReAct bounded loop** — PASS (module + HTTP trace; injection goal refused; keyword routing disclosed, no LLM tool-choice claimed).
+- **Planner DAG (LLMCompiler/ReWOO patterns)** — PASS (waves, bounded parallelism, fail-closed dependents, approval steps never executed).
+- **Bounded Tree-of-Thoughts** — PASS (denied candidates can never win; ≤5 beams).
+- **Self-Refine (verifier-gated)** — PASS (text + code; acceptance only on sandbox/scan-verified improvement; injection input refused).
+- **Reflexion lessons + tiered working memory** — PASS (secret-like lesson refused on raw input; first/last pinning vs lost-in-middle).
+- **Voyager skill evolution** — PASS staged/tested; promotion remains owner-only by design (AI cannot promote own skills).
+- **AI self-rewrite pipeline** — PASS with owner gate: propose → isolated-copy baseline-diff type-check → owner approval + single-use token → apply → live re-verify → auto-rollback. Banned security files refused+audited. Verified end-to-end in tests (geo.ts apply + byte-identical restore) and live smoke (banned path 400).
+- **Privilege broker ("super-admin" ask, safe form)** — PARTIAL: request→owner-decide→single-use-token→execute fully real for registered handlers (`backup.snapshot`, `memory.export`); deploy/install/firewall host execution honestly refused as no-executor in this environment (token unconsumed) pending Server A procedures. AI self-grant impossible; denied-by-default actions refused outright.
+- **A2A agent card** — PASS (discovery only; declares gateway mediation; zero secrets).
+
+Honesty notes: server type-check uses baseline-diff because 29 pre-existing server type-error keys exist (default tsconfig covers src/ only) — disclosed in docs/SELF-EVOLUTION.md, zero contributed by this pass, never described as "clean". Cognition/Anthropic/A2A reference pages were owner-supplied; sandbox fetch of the Cognition page failed and no content is fabricated from it — only the bounded-parallelism design choice is honoured. No root access granted, no deploy/failover performed, no prior PASS regressed.

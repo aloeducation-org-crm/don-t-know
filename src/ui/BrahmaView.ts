@@ -3,6 +3,7 @@ import {
   brahmaDeleteMemory, brahmaDevices, brahmaDocuments, brahmaExecute, brahmaGenerateDoc, brahmaGeocode, brahmaGithubAnalyze, brahmaGithubRepos, brahmaGithubStatus, brahmaHardwareCheck, brahmaHomeAssistant, brahmaMemories, brahmaPairDevice, brahmaPromoteSkill, brahmaProviders, brahmaRollbackSkill, brahmaRoute, brahmaRunAgentTask, brahmaScan, brahmaSelfAudit, brahmaSetMode, brahmaSkills, brahmaSnapshot, brahmaSpotify, brahmaStageSkill, brahmaStatus, brahmaTelemetry, brahmaTestProvider, brahmaTestSkillRun, brahmaVerifyRestore, brahmaVoiceServices,
   brahmaChat, brahmaMemorySearch, brahmaEnqueueTask, brahmaClone, brahmaWsFiles, brahmaWsCheck, brahmaWsDiff, brahmaSecurityEvents, brahmaIncidents,
   brahmaGithubBranches, brahmaGithubCommits, brahmaGithubPulls, brahmaGithubIssues, brahmaSpotifyPlay, brahmaSpotifyPause, brahmaSpotifyNext,
+  brahmaEvolutionReact, brahmaEvolutionPlan, brahmaSelfEditPropose, brahmaSelfEditProposals, brahmaSelfEditApply, brahmaSelfEditReject, brahmaPrivilegeRequest, brahmaPrivilegeRequests, brahmaPrivilegeExecute, brahmaEvolutionLessons, brahmaAgentCard,
   getBrahmaToken, setBrahmaToken,
   type BrahmaExecution,
 } from '../services/BrahmaClient.ts';
@@ -245,6 +246,42 @@ export function renderBrahmaView(container: HTMLElement, cb: BrahmaViewCallbacks
     const r1 = row(); r1.append(repoIn, branchesBtn, commitsBtn, pullsBtn, issuesBtn);
     const r2 = row(); r2.append(playBtn, pauseBtn, nextBtn);
     c.append(r1, r2, o);
+  }
+
+  // 8k Self-evolution: ReAct · planner DAG · self-edit (propose→test→owner-apply→rollback) · privilege broker
+  {
+    const c = makeCard('🧬', 'Self-Evolution — ReAct · Plan · Self-Rewrite · Privilege Broker', 'AI proposes, isolated test verifies, YOU approve. No root, no self-grant — security files are banned from self-edit.');
+    const o = out();
+    const goalIn = input('Evolution goal e.g. check health and recall lessons about memory');
+    const reactBtn = btn('▶ ReAct run', true); const planBtn = btn('Compile + run plan');
+    const pathIn = input('Self-edit target path e.g. server/brahma/geo.ts');
+    const contentIn = input('Proposed full file content (or new content)');
+    const whyIn = input('Why? rationale shown to approver');
+    const proposeBtn = btn('Propose self-edit (staged tsc)');
+    const proposalsBtn = btn('List proposals');
+    const applyIdIn = input('Proposal id to apply/reject'); const tokenIn = input('Capability token (from Approvals after you approve)');
+    const applyBtn = btn('Apply (verified+rollback)'); const rejectBtn = btn('Reject');
+    const privActionIn = input('Privilege action e.g. backup snapshot now'); const privWhyIn = input('Justification for elevation');
+    const privReqBtn = btn('Request privilege'); const privListBtn = btn('List requests'); const privExecBtn = btn('Execute with token');
+    const lessonsBtn = btn('Lessons'); const cardBtn = btn('Agent card (A2A)');
+    reactBtn.addEventListener('click', async () => { try { const d = await brahmaEvolutionReact(goalIn.value || 'check health status'); o.textContent = d.ok && d.trace ? d.trace.map((s) => `#${s.step} [${s.tool}] ${s.observation.slice(0, 220)}`).join('\n') + `\n\n${d.selectionNote || ''}` : `Failed/blocked: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    planBtn.addEventListener('click', async () => { try { const d = await brahmaEvolutionPlan(goalIn.value || 'diagnose system state'); o.textContent = d.ok && d.results ? `Waves: ${(d.waves || []).map((w) => w.join('+')).join(' → ')}\n` + d.results.map((r) => `${r.id}: ${r.status} — ${r.detail.slice(0, 160)}`).join('\n') : `Failed: ${d.error || 'unknown'}${d.results ? '\n' + d.results.map((r) => `${r.id}: ${r.status}`).join('\n') : ''}`; } catch (e) { o.textContent = err(e); } });
+    proposeBtn.addEventListener('click', async () => { try { const d = await brahmaSelfEditPropose(pathIn.value.trim(), contentIn.value, whyIn.value.trim()); o.textContent = d.ok && d.proposal ? `${d.proposal.id} → ${d.proposal.status} (staged tsc ${d.proposal.test?.tscOk ? 'PASS' : 'FAIL'})\n\n${d.proposal.diffPreview || ''}\n\nLive tree UNTOUCHED. Apply needs your approval + token.` : `Refused: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    proposalsBtn.addEventListener('click', async () => { try { const d = await brahmaSelfEditProposals(); o.textContent = d.ok && d.proposals ? d.proposals.map((p) => `${p.id} · ${p.targetPath} · ${p.status} · by ${p.proposedBy}`).join('\n') || 'No proposals yet.' : `Failed: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    applyBtn.addEventListener('click', async () => { try { const d = await brahmaSelfEditApply(applyIdIn.value.trim(), tokenIn.value.trim()); o.textContent = d.needsApproval ? `Approval ${d.approvalId} created — approve it in the Approvals card, then retry Apply with the token it issues.` : d.ok ? `Applied + verified: ${d.proposal?.status}` : `Refused/rolled-back: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    rejectBtn.addEventListener('click', async () => { try { const d = await brahmaSelfEditReject(applyIdIn.value.trim()); o.textContent = d.ok ? `Rejected: ${d.proposal?.status}` : `Failed: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    privReqBtn.addEventListener('click', async () => { try { const d = await brahmaPrivilegeRequest(privActionIn.value.trim(), privWhyIn.value.trim()); o.textContent = d.ok ? `Request pending — approval ${d.approvalId}. ${d.note || ''}` : `Refused: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    privListBtn.addEventListener('click', async () => { try { const d = await brahmaPrivilegeRequests(); o.textContent = d.ok && d.requests ? d.requests.map((r) => `${r.id} · ${r.action} · ${r.status} · by ${r.requestedBy}`).join('\n') || 'No privilege requests.' : 'Failed.'; } catch (e) { o.textContent = err(e); } });
+    privExecBtn.addEventListener('click', async () => { try { const d = await brahmaPrivilegeExecute(privActionIn.value.trim(), tokenIn.value.trim()); o.textContent = d.ok ? `Executed via ${d.handler}.` : `Refused: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    lessonsBtn.addEventListener('click', async () => { try { const d = await brahmaEvolutionLessons(goalIn.value.trim()); o.textContent = d.ok && d.lessons ? d.lessons.map((l) => `${l.verified ? '✓' : '○'} ${l.key}: ${l.value.slice(0, 200)}`).join('\n') || 'No lessons stored yet.' : 'Failed.'; } catch (e) { o.textContent = err(e); } });
+    cardBtn.addEventListener('click', async () => { try { const d = await brahmaAgentCard(); o.textContent = JSON.stringify(d, null, 1).slice(0, 1800); } catch (e) { o.textContent = err(e); } });
+    const r1 = row(); r1.append(goalIn, reactBtn, planBtn);
+    const r2 = row(); r2.append(pathIn, proposeBtn, proposalsBtn);
+    const r3 = row(); r3.append(contentIn, whyIn);
+    const r4 = row(); r4.append(applyIdIn, tokenIn, applyBtn, rejectBtn);
+    const r5 = row(); r5.append(privActionIn, privWhyIn, privReqBtn, privListBtn, privExecBtn);
+    const r6 = row(); r6.append(lessonsBtn, cardBtn);
+    c.append(r1, r2, r3, r4, r5, r6, o);
   }
 
   // 8 Catalog: modules/agents/roadmap

@@ -8,6 +8,7 @@ import { createServer as createViteServer } from 'vite';
 import { createZaraCapabilitiesRouter, getMemoryContextSummary } from './server/zaraCapabilities.ts';
 import { createBrahmaRouter } from './server/brahma/router.ts';
 import { productionAuthGuard } from './server/brahma/securityGateway.ts';
+import { agentCard } from './server/brahma/evolution.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -653,6 +654,7 @@ app.use(
 // ALO BRAHMA Phase 1 Foundation — Security Gateway, Audit, Orchestrator,
 // Approvals, Memory Engine, Skill Crucible registry, Hardware core.
 app.use('/api/brahma', createBrahmaRouter());
+app.get('/.well-known/agent.json', (req, res) => res.json(agentCard(`${req.protocol}://${req.get('host')}`)));
 
 // ---------- Boot Vite Middleware (Dev) or Static dist/ (Prod) ----------
 async function start() {

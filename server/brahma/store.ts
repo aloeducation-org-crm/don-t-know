@@ -24,6 +24,12 @@ export interface BackupRecord { id: string; ts: string; kind: 'snapshot' | 'rest
 export interface Incident { id: string; ts: string; service: string; state: string; evidence: string; fixProposal: string; status: 'open' | 'awaiting-approval' | 'applied-verified' | 'rolled-back' }
 export interface WorkspaceRecord { id: string; owner: string; repo: string; branch: string; dir: string; createdAt: string; changes: Array<{ ts: string; path: string; action: string }> }
 
+export interface SelfEditProposal { id: string; targetPath: string; contentHash: string; baseHash: string; rationale: string; proposedBy: string; status: 'proposed' | 'proposed-test-failed' | 'applied-verified' | 'rolled-back' | 'rejected' | 'stale'; test: { tscOk: boolean; output: string; ms: number }; diffPreview: string; createdAt: string; decidedAt?: string; decidedBy?: string }
+
+export interface PrivilegeRecord { id: string; approvalId: string; action: string; requestedBy: string; justification: string; status: 'pending' | 'approved' | 'rejected' | 'executed'; createdAt: string; executedAt?: string }
+
+export interface EvolutionRun { id: string; kind: 'react' | 'plan' | 'tot' | 'refine' | 'skill'; goal: string; summary: string; ok: boolean; createdAt: string }
+
 export interface BrahmaStore {
   version: number;
   conversations: Conversation[];
@@ -37,10 +43,13 @@ export interface BrahmaStore {
   agentConfigs: Record<string, { model?: string; enabled?: boolean; note?: string }>;
   incidents: Incident[];
   workspaces: WorkspaceRecord[];
+  selfEditProposals: SelfEditProposal[];
+  privilegeRequests: PrivilegeRecord[];
+  evolutionRuns: EvolutionRun[];
 }
 
 function empty(): BrahmaStore {
-  return { version: STORE_VERSION, conversations: [], agentTasks: [], devices: [], serverReports: [], customerSessions: [], customerKb: [], backups: [], providerUsage: [], agentConfigs: {}, incidents: [], workspaces: [] };
+  return { version: STORE_VERSION, conversations: [], agentTasks: [], devices: [], serverReports: [], customerSessions: [], customerKb: [], backups: [], providerUsage: [], agentConfigs: {}, incidents: [], workspaces: [], selfEditProposals: [], privilegeRequests: [], evolutionRuns: [] };
 }
 
 let data: BrahmaStore = empty();
@@ -70,6 +79,9 @@ export function migrate(raw: unknown): BrahmaStore {
     providerUsage: Array.isArray(r.providerUsage) ? r.providerUsage : [],
     incidents: Array.isArray(r.incidents) ? r.incidents : [],
     workspaces: Array.isArray(r.workspaces) ? r.workspaces : [],
+    selfEditProposals: Array.isArray(r.selfEditProposals) ? r.selfEditProposals : [],
+    privilegeRequests: Array.isArray(r.privilegeRequests) ? r.privilegeRequests : [],
+    evolutionRuns: Array.isArray(r.evolutionRuns) ? r.evolutionRuns : [],
     agentConfigs: r.agentConfigs && typeof r.agentConfigs === 'object' ? r.agentConfigs : {},
   };
 }
