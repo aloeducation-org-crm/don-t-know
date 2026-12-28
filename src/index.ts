@@ -131,6 +131,10 @@ class AloHangarScene extends xb.Script {
         this.audio.playMenuClick();
         this.hud.toggleDirectory('skills');
         break;
+      case 'e':
+        this.audio.playMenuClick();
+        this.hud.toggleDirectory('ubuntu');
+        break;
       case 'v':
         this.audio.playMenuClick();
         this.toggleVoiceMic();
@@ -623,6 +627,38 @@ class AloHangarScene extends xb.Script {
     if (q.includes('close directory') || q.includes('close modal') || q === 'close' || q.includes('বন্ধ কর')) {
       this.hud.closeDirectory();
       finish('Directory closed.');
+      return;
+    }
+    if (q.includes('copy installer') || q.includes('install script')) {
+      this.hud.copyUbuntuArtifact('install');
+      finish('Copied the Ubuntu server installer script to your clipboard.');
+      return;
+    }
+    if (q.includes('docker compose') || q.includes('compose file')) {
+      this.hud.openUbuntuEvo('compose');
+      finish('Opened ALO AI Evo Ubuntu Server builder on docker-compose.yml.');
+      return;
+    }
+    if (q.includes('voice pipeline') || q.includes('voice server') || q.includes('ভয়েস সার্ভার')) {
+      this.hud.openUbuntuEvo('voice');
+      finish('Opened ALO AI Evo v2 voice pipeline worker (faster-whisper + Kokoro-82M).');
+      return;
+    }
+    if (
+      q.includes('ubuntu') ||
+      q.includes('server evo') ||
+      q.includes('alo evo server') ||
+      q.includes('suparagent') ||
+      q.includes('itachi') ||
+      q.includes('sentinel') ||
+      q.includes('deploy') ||
+      q.includes('উবুন্টু') ||
+      q.includes('সার্ভার')
+    ) {
+      this.hud.openUbuntuEvo('install');
+      finish(
+        'Opened ALO AI Evo v2 Ubuntu Server suite with 10 hardened pillars, comparison matrix, and 9 complete deployable files.',
+      );
       return;
     }
     if (q.includes('copy blueprint') || q.includes('blueprint')) {

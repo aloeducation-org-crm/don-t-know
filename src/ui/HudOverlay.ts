@@ -15,6 +15,16 @@ import {
   WORKSTATION_PLATFORMS,
   buildCombinedSummaryMarkdown,
 } from '../data/buildonautData.ts';
+import {
+  ALO_EVO_UBUNTU_PILLARS,
+  EVO_COMPARISON_MATRIX,
+  UBUNTU_ARTIFACTS,
+  UBUNTU_SOURCE_REPOS,
+  UbuntuArtifactId,
+  UbuntuEvoOptions,
+  buildSelfExtractingBundle,
+  generateUbuntuArtifact,
+} from '../data/ubuntuEvoData.ts';
 import type { AmbientMode } from '../procedural/audio.ts';
 import type { VoiceStatus } from '../services/VoiceAgent.ts';
 
@@ -70,6 +80,15 @@ export class HudOverlay {
   private repoSourceFilter: 'all' | RepoSource = 'all';
   private repoDomainFilter: 'all' | RepoDomain = 'all';
   private linkGroupFilter = 'all';
+  private activeUbuntuArtifact: UbuntuArtifactId = 'install';
+  private ubuntuOptions: UbuntuEvoOptions = {
+    includeVoiceStack: true,
+    includeBrowserMcp: true,
+    includeOllama: true,
+    includeVectorQueue: true,
+    includeTelegramBridge: true,
+    strictSandbox: true,
+  };
   private isCollapsed = false;
   private isModalOpen = false;
   private toastTimer = 0;
@@ -217,10 +236,19 @@ export class HudOverlay {
         this.openDirectory('skills');
       },
     );
-    const dirBtn = this.makeBtn(
-      'All Repos & Links',
-      'Open full combined ALO AI, Skills & GitHub directory (L)',
+    const ubuntuBtn = this.makeBtn(
+      'Ubuntu Evo',
+      'Open ALO AI Evo Ubuntu Server OS builder & deployment kit (E)',
       'bh-btn is-primary',
+      () => {
+        this.callbacks.onMenuClick();
+        this.openDirectory('ubuntu');
+      },
+    );
+    const dirBtn = this.makeBtn(
+      'All Repos',
+      'Open full combined ALO AI, Skills & GitHub directory (L)',
+      'bh-btn',
       () => {
         this.callbacks.onMenuClick();
         this.openDirectory('repos');
@@ -245,6 +273,7 @@ export class HudOverlay {
     actionSec.append(
       this.teleportBtn,
       pulseBtn,
+      ubuntuBtn,
       skillsBtn,
       dirBtn,
       this.ambientBtn,
@@ -302,6 +331,7 @@ export class HudOverlay {
     this.dirTabsContainer = document.createElement('div');
     this.dirTabsContainer.className = 'bh-dir-tabs';
     const dirTabs: { id: DirectoryTab; label: string }[] = [
+      { id: 'ubuntu', label: 'ALO Evo (Ubuntu Server)' },
       { id: 'videos', label: `Builds & Videos (${BUILDONAUT_PROJECTS.length})` },
       { id: 'skills', label: `Agent Skills (${OPEN_SOURCE_SKILLS.length})` },
       { id: 'repos', label: `Open-Source Repos (${OPEN_SOURCE_REPOS.length})` },
@@ -549,6 +579,14 @@ export class HudOverlay {
       this.filterTabsContainer.appendChild(tab);
     };
 
+    if (this.activeTab === 'ubuntu') {
+      const note = document.createElement('span');
+      note.className = 'bh-item-slug';
+      note.textContent = 'Toggle server modules below to customize generated Ubuntu files live.';
+      this.filterTabsContainer.appendChild(note);
+      return;
+    }
+
     if (this.activeTab === 'videos') {
       const defs: { id: CategoryId; label: string }[] = [
         { id: 'all', label: `All (${BUILDONAUT_PROJECTS.length})` },
@@ -634,7 +672,9 @@ export class HudOverlay {
     this.modalBody.innerHTML = '';
     const q = this.searchInput.value.trim().toLowerCase();
 
-    if (this.activeTab === 'videos') {
+    if (this.activeTab === 'ubuntu') {
+      this.renderUbuntuEvoView(q);
+    } else if (this.activeTab === 'videos') {
       this.renderVideosView(q);
     } else if (this.activeTab === 'skills') {
       this.renderOpenSourceView(OPEN_SOURCE_SKILLS, q, 'skills');
@@ -916,6 +956,262 @@ export class HudOverlay {
     }
 
     this.modalBody.append(heading, linksGrid);
+  }
+
+  public openUbuntuEvo(artifactId?: UbuntuArtifactId): void {
+    if (artifactId) {
+      this.activeUbuntuArtifact = artifactId;
+    }
+    this.openDirectory('ubuntu');
+  }
+
+  public copyUbuntuArtifact(artifactId: UbuntuArtifactId): void {
+    const meta = UBUNTU_ARTIFACTS.find((a) => a.id === artifactId) ?? UBUNTU_ARTIFACTS[0];
+    this.copyText(
+      generateUbuntuArtifact(meta.id, this.ubuntuOptions),
+      `Copied ${meta.filename}!`,
+    );
+  }
+
+  private downloadTextFile(filename: string, content: string): void {
+    try {
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      this.showToast(`Downloaded ${filename}`);
+    } catch {
+      this.showToast('Download unavailable — use Copy instead.');
+    }
+  }
+
+  private renderUbuntuEvoView(q: string): void {
+    const hero = document.createElement('div');
+    hero.className = 'bh-architecture-box bh-ubuntu-hero';
+    hero.innerHTML =
+      '<strong>ALO AI Evo v2 — Complete Autonomous Ubuntu Server OS (10 Pillars · 9 Files):</strong> ' +
+      'Replaces Windows desktop <strong>Brahma AI Evo</strong> with a 24/7 zero-trust headless ' +
+      '<strong>Ubuntu 22.04/24.04 LTS</strong> server intelligence: self-hosted real-time voice ' +
+      '(<em>Silero VAD + faster-whisper + Kokoro-82M</em>), Playwright MCP headless browsing, ' +
+      'isolated AI coworkers &amp; HITL approvals (<em>Suparagent</em>), AST + Bubblewrap sandbox, ' +
+      'and 60s zero-brick auto-rollback watchdog (<em>alo-sentinel.timer</em>).';
+
+    // Live interactive stack configurator
+    const cfgRow = document.createElement('div');
+    cfgRow.className = 'bh-ubuntu-toggles';
+    const toggleDefs: { key: keyof UbuntuEvoOptions; label: string }[] = [
+      { key: 'includeVoiceStack', label: 'Voice (Whisper + Kokoro)' },
+      { key: 'includeBrowserMcp', label: 'Playwright MCP Browser' },
+      { key: 'includeOllama', label: 'Local Ollama Fallback' },
+      { key: 'includeVectorQueue', label: 'pgvector + Redis Queue' },
+      { key: 'includeTelegramBridge', label: 'Telegram Ops Bridge' },
+      { key: 'strictSandbox', label: 'Strict AST + bwrap Sandbox' },
+    ];
+    for (const def of toggleDefs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const active = this.ubuntuOptions[def.key];
+      btn.className = `bh-filter-tab${active ? ' is-active' : ''}`;
+      btn.textContent = `${active ? '✓ ' : ''}${def.label}`;
+      btn.addEventListener('click', () => {
+        this.callbacks.onMenuClick();
+        this.ubuntuOptions[def.key] = !this.ubuntuOptions[def.key];
+        this.renderDirectory();
+      });
+      cfgRow.appendChild(btn);
+    }
+
+    // Live server deployment artifacts viewer (copy or download directly)
+    const artHeading = document.createElement('h3');
+    artHeading.className = 'bh-section-heading';
+    artHeading.textContent = 'Ready-to-Deploy Ubuntu Server Files (Copy or Download)';
+
+    const artPanel = document.createElement('div');
+    artPanel.className = 'bh-ubuntu-artifact-panel';
+
+    const artTabs = document.createElement('div');
+    artTabs.className = 'bh-ubuntu-art-tabs';
+    for (const meta of UBUNTU_ARTIFACTS) {
+      const t = document.createElement('button');
+      t.type = 'button';
+      t.className = `bh-filter-tab${meta.id === this.activeUbuntuArtifact ? ' is-active' : ''}`;
+      t.textContent = meta.tabLabel;
+      t.addEventListener('click', () => {
+        this.callbacks.onMenuClick();
+        this.activeUbuntuArtifact = meta.id;
+        this.renderDirectory();
+      });
+      artTabs.appendChild(t);
+    }
+
+    const activeMeta =
+      UBUNTU_ARTIFACTS.find((a) => a.id === this.activeUbuntuArtifact) ?? UBUNTU_ARTIFACTS[0];
+    const generatedCode = generateUbuntuArtifact(activeMeta.id, this.ubuntuOptions);
+
+    const artMetaBar = document.createElement('div');
+    artMetaBar.className = 'bh-ubuntu-art-bar';
+    const artDesc = document.createElement('div');
+    artDesc.className = 'bh-ubuntu-art-desc';
+    const fileLabel = document.createElement('strong');
+    fileLabel.textContent = activeMeta.filename;
+    const fileNote = document.createElement('span');
+    fileNote.textContent = ` — ${activeMeta.description}`;
+    artDesc.append(fileLabel, fileNote);
+
+    const artActions = document.createElement('div');
+    artActions.className = 'bh-dock-section';
+    artActions.append(
+      this.makeBtn('Copy File', `Copy ${activeMeta.filename}`, 'bh-btn', () => {
+        this.callbacks.onMenuClick();
+        this.copyText(generatedCode, `Copied ${activeMeta.filename}!`);
+      }),
+      this.makeBtn('Download', `Download ${activeMeta.filename}`, 'bh-btn', () => {
+        this.callbacks.onMenuClick();
+        this.downloadTextFile(activeMeta.filename, generatedCode);
+      }),
+      this.makeBtn(
+        'Download All 9 (.sh)',
+        'Download single self-extracting Ubuntu bundle with all 9 files',
+        'bh-btn is-primary',
+        () => {
+          this.callbacks.onMenuClick();
+          this.downloadTextFile(
+            'alo-evo-ubuntu-bundle.sh',
+            buildSelfExtractingBundle(this.ubuntuOptions),
+          );
+        },
+      ),
+    );
+    artMetaBar.append(artDesc, artActions);
+
+    const codePre = document.createElement('pre');
+    codePre.className = 'bh-code-viewer';
+    const codeEl = document.createElement('code');
+    codeEl.textContent = generatedCode;
+    codePre.appendChild(codeEl);
+
+    artPanel.append(artTabs, artMetaBar, codePre);
+
+    // 8-Pillar Architecture Grid
+    const filteredPillars = ALO_EVO_UBUNTU_PILLARS.filter((p) => {
+      if (!q) return true;
+      return (
+        p.title.toLowerCase().includes(q) ||
+        p.summary.toLowerCase().includes(q) ||
+        p.stack.toLowerCase().includes(q) ||
+        p.inspiredBy.toLowerCase().includes(q)
+      );
+    });
+    const pillarHeading = document.createElement('h3');
+    pillarHeading.className = 'bh-section-heading';
+    pillarHeading.textContent = `Autonomous Ubuntu Architecture Pillars (${filteredPillars.length})`;
+    const pillarGrid = document.createElement('div');
+    pillarGrid.className = 'bh-cards-grid';
+    for (const pillar of filteredPillars) {
+      const card = document.createElement('div');
+      card.className = 'bh-item-card';
+      const head = document.createElement('div');
+      head.className = 'bh-item-head';
+      const idxTag = document.createElement('span');
+      idxTag.className = 'bh-item-tag';
+      idxTag.textContent = `${pillar.index} · ${pillar.badge}`;
+      const refBadge = document.createElement('span');
+      refBadge.className = 'bh-meta-badge';
+      refBadge.textContent = pillar.inspiredBy;
+      head.append(idxTag, refBadge);
+
+      const title = document.createElement('h4');
+      title.className = 'bh-item-title';
+      title.textContent = pillar.title;
+
+      const stack = document.createElement('div');
+      stack.className = 'bh-item-slug';
+      stack.textContent = pillar.stack;
+
+      const desc = document.createElement('p');
+      desc.className = 'bh-item-desc';
+      desc.textContent = pillar.summary;
+
+      const ul = document.createElement('ul');
+      ul.className = 'bh-item-features';
+      for (const s of pillar.safeguards) {
+        const li = document.createElement('li');
+        li.textContent = s;
+        ul.appendChild(li);
+      }
+      card.append(head, title, stack, desc, ul);
+      pillarGrid.appendChild(card);
+    }
+
+    // Reference repositories strip
+    const refHeading = document.createElement('h3');
+    refHeading.className = 'bh-section-heading';
+    refHeading.textContent = `Integrated Reference Repositories (${UBUNTU_SOURCE_REPOS.length})`;
+    const refGrid = document.createElement('div');
+    refGrid.className = 'bh-links-grid';
+    for (const r of UBUNTU_SOURCE_REPOS) {
+      const tile = document.createElement('a');
+      tile.className = 'bh-link-tile';
+      tile.href = r.url;
+      tile.target = '_blank';
+      tile.rel = 'noopener noreferrer';
+      tile.addEventListener('click', () => this.callbacks.onMenuClick());
+      const grp = document.createElement('span');
+      grp.className = 'bh-link-tile-group';
+      grp.textContent = `${r.domain} · ${r.license ?? 'Open Source'}`;
+      const lbl = document.createElement('span');
+      lbl.className = 'bh-link-tile-label';
+      lbl.textContent = r.name;
+      const url = document.createElement('span');
+      url.className = 'bh-link-tile-url';
+      url.textContent = r.slug;
+      tile.append(grp, lbl, url);
+      refGrid.appendChild(tile);
+    }
+
+    // Side-by-side comparison matrix: Brahma AI Evo (Desktop) vs ALO AI Evo v2 (Ubuntu Server)
+    const cmpHeading = document.createElement('h3');
+    cmpHeading.className = 'bh-section-heading';
+    cmpHeading.textContent = 'Upgrade Matrix: Brahma AI Evo (Desktop) vs ALO AI Evo v2 (Ubuntu Server)';
+    const cmpWrap = document.createElement('div');
+    cmpWrap.className = 'bh-cmp-wrap';
+    const cmpTable = document.createElement('table');
+    cmpTable.className = 'bh-cmp-table';
+    const thead = document.createElement('thead');
+    thead.innerHTML =
+      '<tr><th>Capability</th><th>Brahma AI Evo (Desktop)</th><th>ALO AI Evo v2 (Ubuntu Server)</th></tr>';
+    const tbody = document.createElement('tbody');
+    for (const row of EVO_COMPARISON_MATRIX) {
+      const tr = document.createElement('tr');
+      const td0 = document.createElement('td');
+      td0.textContent = row.dimension;
+      const td1 = document.createElement('td');
+      td1.textContent = row.brahmaDesktop;
+      const td2 = document.createElement('td');
+      td2.textContent = row.aloUbuntuV2;
+      tr.append(td0, td1, td2);
+      tbody.appendChild(tr);
+    }
+    cmpTable.append(thead, tbody);
+    cmpWrap.appendChild(cmpTable);
+
+    this.modalBody.append(
+      hero,
+      cfgRow,
+      artHeading,
+      artPanel,
+      cmpHeading,
+      cmpWrap,
+      pillarHeading,
+      pillarGrid,
+      refHeading,
+      refGrid,
+    );
   }
 
   private makeEmptyState(msg: string): HTMLDivElement {

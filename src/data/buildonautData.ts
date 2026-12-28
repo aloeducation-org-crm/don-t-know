@@ -1,4 +1,5 @@
 import { EXTENDED_REPOS, EXTENDED_SKILLS } from './extendedCatalog.ts';
+import { UBUNTU_SOURCE_REPOS } from './ubuntuEvoData.ts';
 
 export type CategoryId =
   | 'all'
@@ -15,7 +16,7 @@ export type StationId =
   | 'lab-games-pad'
   | 'skills-oss-hub';
 
-export type DirectoryTab = 'videos' | 'skills' | 'repos' | 'links';
+export type DirectoryTab = 'ubuntu' | 'videos' | 'skills' | 'repos' | 'links';
 
 export type RepoDomain =
   | 'Buildonaut'
@@ -1310,6 +1311,7 @@ const BASE_OPEN_SOURCE_REPOS: OpenSourceEntry[] = [
 export const OPEN_SOURCE_REPOS: OpenSourceEntry[] = dedupeByUrl([
   ...BASE_OPEN_SOURCE_REPOS,
   ...EXTENDED_REPOS,
+  ...UBUNTU_SOURCE_REPOS,
 ]);
 
 export const ALL_BUILDONAUT_LINKS: BuildonautLinkItem[] = [
@@ -1425,7 +1427,9 @@ export const ALL_BUILDONAUT_LINKS: BuildonautLinkItem[] = [
     url: s.url,
     note: `${s.source} · ${s.slug}`,
   })),
-  ...OPEN_SOURCE_REPOS.filter((r) => r.id !== 'repo-titech-all').map<BuildonautLinkItem>((r) => ({
+  ...OPEN_SOURCE_REPOS.filter(
+    (r) => r.id !== 'repo-titech-all' && r.id !== 'repo-brahma-ai-evo',
+  ).map<BuildonautLinkItem>((r) => ({
     id: `link-${r.id}`,
     group: 'Open Source',
     label: r.name,
