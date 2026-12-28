@@ -9,7 +9,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
+
 import { DATA_DIR, newId, sha256 } from './store.ts';
 import { scanPromptInjection } from './securityGateway.ts';
 
@@ -147,10 +147,10 @@ export async function extractDocument(fileName: string, buffer: Buffer, opts: { 
       return { ok: text.trim().length > 0, kind: ext.slice(1), text: text.slice(0, 60000), meta: { parts: targets.length, bytes: buffer.length }, injectionBlocked: scan(text), error: text.trim() ? undefined : 'No extractable text in OOXML parts.' };
     }
     if (ext === '.pdf') {
-      // Real PDF text extraction via pdfjs-dist (legacy CJS build, Node-safe).
-      const requireCjs = createRequire(import.meta.url);
-      const pdfjs = requireCjs('pdfjs-dist/legacy/build/pdf.js') as { getDocument: (p: Record<string, unknown>) => { promise: Promise<{ numPages: number; getPage: (n: number) => Promise<{ getTextContent: () => Promise<{ items: Array<{ str?: string }> }> }> }> } };
-      const pdf = await pdfjs.getDocument({ data: new Uint8Array(buffer), verbosity: 0 }).promise;
+      // Real PDF text extraction via pdfjs-dist legacy ESM build (Node-safe).
+      // isEvalSupported:false — PDF JavaScript must NEVER execute on untrusted uploads.
+      const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+      const pdf = await pdfjs.getDocument({ data: new Uint8Array(buffer), verbosity: 0, isEvalSupported: false }).promise;
       let text = '';
       const maxPages = Math.min(pdf.numPages, 50);
       for (let i = 1; i <= maxPages; i++) {

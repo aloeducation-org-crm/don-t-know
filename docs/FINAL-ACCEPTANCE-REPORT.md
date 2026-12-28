@@ -68,3 +68,22 @@ Honesty notes: stub servers were used ONLY for client-contract verification and 
 Defect caught by live smoke: `/ready` ReferenceError (`_vc` alias removed in a prior import edit) — fixed; HTTP-level wiring regression checks added so module-only suites can't miss this class again. A previously lost import in integrations2.ts (parallel-edit race) was likewise restored and is now runtime-covered.
 
 Totals: 164 checks PASS (21+16+36+63+28), tsc clean, build PASS. No production deployment, push, or failover performed. No PARTIAL/BLOCKED item marked PASS.
+
+## Addendum — Companion source + audit hardening (2026-12-28, on top of 4cbbd9c)
+
+Starting commit `4cbbd9c` → this commit (see git log). Baseline re-verified: 164 checks PASS, tsc clean, build PASS. Final: **176 checks PASS** (21+16+36+63+40), tsc clean, build PASS, lint = tsc PASS.
+
+Companions §12 movement:
+- **Windows heartbeat agent** (`companions/windows/brahma_agent.py`): stdlib-only, read-only telemetry heartbeat with the exact server pairing protocol (proof formula, ±5 min window, revoke → permanent stop exit 3), no remote shell/desktop by design, secret via env/file only. **Live-verified in sandbox against the real server**: pair → heartbeat 200 (exit 0) → owner revoke → 401 → agent stops (exit 3); wrong secret refused. Status: **PARTIAL** — protocol/source PASS; Windows-PC packaging/install acceptance still BLOCKED (no Windows machine available; nothing fabricated).
+- **Android companion** (`companions/android/`): Gradle build scaffold + framework-only Kotlin app implementing the identical proof protocol, INTERNET-only manifest with cleartext off, manual heartbeat. Status: **PARTIAL (source)** — Gradle build BLOCKED (no SDK in sandbox), device acceptance BLOCKED (no device/emulator); manifest XML-validated; Keystore/WorkManager hardening documented as future work, not claimed.
+- **Regression coverage**: +12 checks in extensions suite (HTTP pair/heartbeat/revoke against real router, proof-formula equivalence, `py_compile`, manifest parse + permission audit).
+
+Audit integrity fixes (defects found by the new `/ready` wiring check):
+- Multi-process append could fork the hash chain (sandbox tests + dev server sharing one JSONL) → `syncFromDisk()` head-continuation per append + test audit-file isolation; forked sandbox file rotated with evidence preserved outside the repo. Production single-process unaffected.
+- Buffer-cap window previously re-verified from GENESIS (false break) → anchored verification with honest `fullChain` flag; in-window tamper/fork still detected with exact `brokenAt`.
+
+Backup §9: real isolated snapshot restore drill PASS live (snapshot `9b1223b0…`, 70,740 bytes, 12 sections parsed, live data untouched). Restic encrypted drill still BLOCKED in sandbox (binary egress); Server A commands recorded.
+
+Dependency security: pdfjs-dist 3.11.174 → 4.4.168 (fixes high arbitrary-JS-execution CVE on untrusted PDFs; `isEvalSupported:false` enforced). Remaining 5 `npm audit` vulns are breaking-major upgrades (exceljs/pptxgenjs/uuid chains) — deferred with plan, not force-applied.
+
+BLOCKED unchanged: Server A production deployment + audit (owner approval), Server B failover drill (owner approval + hardware), Windows-PC install, Android build/device, restic/Ollama/voice-model installs (Server A), Spotify/HA real credentials. No prior PASS regressed; nothing marked PASS without evidence.

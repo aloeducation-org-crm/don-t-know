@@ -35,6 +35,41 @@ try {
   /* ephemeral container fallback */
 }
 
+let fileOffset = 0;
+try { fileOffset = fs.statSync(AUDIT_FILE).size; } catch { /* no file yet */ }
+
+/**
+ * Multi-process safety: before appending, absorb any complete lines other
+ * processes added since our last read so seq/lastHash continue from the
+ * true file head (prevents chain forks when e.g. tests + a dev server
+ * share one audit file). Production runs ONE server process; this is
+ * defense-in-depth, and a genuinely simultaneous write can still fork —
+ * verifyChain then reports the exact break point honestly.
+ */
+function syncFromDisk(): void {
+  try {
+    const size = fs.statSync(AUDIT_FILE).size;
+    if (size <= fileOffset) return;
+    const fd = fs.openSync(AUDIT_FILE, 'r');
+    const len = size - fileOffset;
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, fileOffset);
+    fs.closeSync(fd);
+    const lastNl = buf.lastIndexOf(0x0a);
+    if (lastNl < 0) return; // only a partial line so far — retry next append
+    const complete = buf.subarray(0, lastNl + 1);
+    fileOffset += complete.length;
+    for (const line of complete.toString('utf-8').split('\n').filter(Boolean)) {
+      try {
+        const ev = JSON.parse(line) as AuditEvent;
+        if (!buffer.some((b) => b.seq === ev.seq)) buffer.push(ev);
+        if (ev.seq >= seq) { seq = ev.seq; lastHash = ev.hash; }
+      } catch { /* skip malformed/partial line */ }
+    }
+    if (buffer.length > MAX_IN_MEMORY) buffer.splice(0, buffer.length - MAX_IN_MEMORY);
+  } catch { /* file unavailable (read-only FS): keep in-memory head */ }
+}
+
 function computeHash(prevHash: string, seq: number, ts: string, action: string, detail: string): string {
   return crypto
     .createHash('sha256')
@@ -50,6 +85,7 @@ export function audit(
   result: AuditEvent['result'],
   detail: string,
 ): AuditEvent {
+  syncFromDisk();
   seq += 1;
   const ts = new Date().toISOString();
   const hash = computeHash(lastHash, seq, ts, action, detail);
@@ -58,7 +94,9 @@ export function audit(
   buffer.push(ev);
   if (buffer.length > MAX_IN_MEMORY) buffer.splice(0, buffer.length - MAX_IN_MEMORY);
   try {
-    fs.appendFileSync(AUDIT_FILE, `${JSON.stringify(ev)}\n`, 'utf-8');
+    const line = `${JSON.stringify(ev)}\n`;
+    fs.appendFileSync(AUDIT_FILE, line, 'utf-8');
+    fileOffset += Buffer.byteLength(line);
   } catch {
     /* ignore write error on read-only FS */
   }
@@ -69,17 +107,27 @@ export function listAudit(limit = 100): AuditEvent[] {
   return buffer.slice(-Math.min(limit, MAX_IN_MEMORY)).reverse();
 }
 
-/** Verify the hash chain integrity. Returns { ok, brokenAt? } */
-export function verifyChain(): { ok: boolean; brokenAt?: number; count: number } {
-  let prev = 'GENESIS';
+/**
+ * Verify hash-chain integrity over the in-memory window.
+ * When the window starts at seq 1 it verifies the FULL chain from GENESIS
+ * (`fullChain:true`). When the window is a suffix (buffer cap reached), it
+ * anchors at the first buffered event's prevHash and verifies every
+ * internal link + hash — `fullChain:false` is reported honestly instead of
+ * a false break. A real fork/tamper inside the window still fails with the
+ * exact `brokenAt` seq.
+ */
+export function verifyChain(): { ok: boolean; brokenAt?: number; count: number; fullChain: boolean; anchoredFromSeq?: number } {
+  if (!buffer.length) return { ok: true, count: 0, fullChain: true };
+  const fullChain = buffer[0].seq === 1 && buffer[0].prevHash === 'GENESIS';
+  let prev = buffer[0].prevHash;
   for (const ev of buffer) {
     const expected = computeHash(prev, ev.seq, ev.ts, ev.action, ev.detail);
     if (expected !== ev.hash || ev.prevHash !== prev) {
-      return { ok: false, brokenAt: ev.seq, count: buffer.length };
+      return { ok: false, brokenAt: ev.seq, count: buffer.length, fullChain };
     }
     prev = ev.hash;
   }
-  return { ok: true, count: buffer.length };
+  return { ok: true, count: buffer.length, fullChain, anchoredFromSeq: buffer[0].seq };
 }
 
 export function auditStats() {

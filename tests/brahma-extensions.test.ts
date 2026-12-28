@@ -123,6 +123,10 @@ async function main() {
 
   // ---------- Router HTTP wiring (regression: _vc-style runtime breaks) ----------
   {
+    // Isolate audit file for HTTP-mount tests (module loads AUDIT path at import).
+    const os = await import('node:os');
+    const savedAuditFile = process.env.BRAHMA_AUDIT_FILE;
+    process.env.BRAHMA_AUDIT_FILE = path.join(os.tmpdir(), `brahma-audit-ext-${Date.now()}.jsonl`);
     const express = (await import('express')).default;
     const { createBrahmaRouter } = await import('../server/brahma/router.ts');
     const savedTok2 = process.env.BRAHMA_OWNER_TOKEN;
@@ -144,9 +148,75 @@ async function main() {
       check('http: spotify play wired (honest no-token error)', play.ok === false && /No Spotify token/.test(play.error || play.detail || ''));
       const nf = await fetch(`${base}/definitely-not-a-route`);
       check('http: unknown route 404', nf.status === 404);
+      const aud = await import('../server/brahma/audit.ts');
+      const chainNow = aud.verifyChain();
+      check('http: isolated audit chain verifies (fullChain)', chainNow.ok === true && chainNow.fullChain === true, JSON.stringify(chainNow));
     } finally {
       srv.close();
       if (savedTok2 !== undefined) process.env.BRAHMA_OWNER_TOKEN = savedTok2;
+      if (savedAuditFile === undefined) delete process.env.BRAHMA_AUDIT_FILE; else process.env.BRAHMA_AUDIT_FILE = savedAuditFile;
+    }
+  }
+
+  // ---------- Companion source + protocol (Windows agent / Android scaffold) ----------
+  {
+    const { execFileSync } = await import('node:child_process');
+    const crypto = await import('node:crypto');
+    const winAgent = path.resolve('companions/windows/brahma_agent.py');
+    const androidMain = path.resolve('companions/android/app/src/main/java/com/alolabs/brahma/MainActivity.kt');
+    const manifest = path.resolve('companions/android/app/src/main/AndroidManifest.xml');
+    check('companions: windows agent + android sources exist', fs.existsSync(winAgent) && fs.existsSync(androidMain) && fs.existsSync(manifest));
+    let pyOk = false;
+    try { execFileSync('python3', ['-m', 'py_compile', winAgent], { stdio: 'pipe' }); pyOk = true; } catch { pyOk = false; }
+    check('companions: windows agent compiles (py_compile)', pyOk);
+    const winSrc = fs.readFileSync(winAgent, 'utf-8');
+    check('companions: windows agent uses HMAC protocol + heartbeat path', winSrc.includes('hmac.new') && winSrc.includes('/api/brahma/servers/heartbeat'));
+    const kt = fs.readFileSync(androidMain, 'utf-8');
+    check('companions: android uses HmacSHA256 + heartbeat path', kt.includes('HmacSHA256') && kt.includes('/api/brahma/servers/heartbeat'));
+    const mf = fs.readFileSync(manifest, 'utf-8');
+    check('companions: manifest INTERNET-only + cleartext off', mf.includes('android.permission.INTERNET') && mf.includes('usesCleartextTraffic="false"') && !mf.includes('ACCESS_FINE_LOCATION'));
+    let xmlOk = false;
+    try { execFileSync('python3', ['-c', 'import xml.etree.ElementTree as ET,sys; ET.parse(sys.argv[1])', manifest], { stdio: 'pipe' }); xmlOk = true; } catch { xmlOk = false; }
+    check('companions: android manifest well-formed XML', xmlOk);
+    // Cross-language proof equivalence: TS formula (== Windows/Python + Android/Kotlin spec) vs server expectedProof.
+    const sa = await import('../server/brahma/serverAgent.ts');
+    const secret = 'test-pairing-secret';
+    const secretHash = crypto.createHash('sha256').update(secret).digest('hex');
+    const ts = '1735400000000';
+    const tsProof = crypto.createHmac('sha256', secretHash).update(`dev-fixed.${ts}`).digest('hex');
+    check('companions: proof formula matches server expectedProof', tsProof === sa.expectedProof('dev-fixed', secretHash, ts));
+    // End-to-end pairing protocol over HTTP against the real router.
+    const express = (await import('express')).default;
+    const { createBrahmaRouter } = await import('../server/brahma/router.ts');
+    const savedTok3 = process.env.BRAHMA_OWNER_TOKEN;
+    delete process.env.BRAHMA_OWNER_TOKEN;
+    const app2 = express();
+    app2.use(express.json());
+    app2.use('/api/brahma', createBrahmaRouter());
+    const srv2 = app2.listen(0, '127.0.0.1');
+    await new Promise<void>((r) => srv2.once('listening', () => r()));
+    const base2 = `http://127.0.0.1:${(srv2.address() as { port: number }).port}/api/brahma`;
+    try {
+      const pairRes = await fetch(`${base2}/servers/pair`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ platform: 'windows', name: 'Protocol Test' }) });
+      const pair = await pairRes.json();
+      check('companions: pair issues device+secret (dev-open)', pairRes.status === 201 && Boolean(pair.deviceId) && Boolean(pair.secretOnce), JSON.stringify(pair).slice(0, 120));
+      const hb = async (proof: string) => fetch(`${base2}/servers/heartbeat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId: pair.deviceId, ts: String(Date.now()), proof }) });
+      const goodTs = String(Date.now());
+      const goodHash = crypto.createHash('sha256').update(String(pair.secretOnce)).digest('hex');
+      const goodProof = crypto.createHmac('sha256', goodHash).update(`${pair.deviceId}.${goodTs}`).digest('hex');
+      const hbRes = await fetch(`${base2}/servers/heartbeat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId: pair.deviceId, ts: goodTs, proof: goodProof }) });
+      check('companions: valid proof heartbeat 200', hbRes.status === 200);
+      const badRes = await hb('deadbeef'.repeat(8));
+      check('companions: wrong proof 401', badRes.status === 401);
+      await fetch(`${base2}/servers/revoke`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId: pair.deviceId }) });
+      const ts2 = String(Date.now());
+      const proof2 = crypto.createHmac('sha256', goodHash).update(`${pair.deviceId}.${ts2}`).digest('hex');
+      const revRes = await fetch(`${base2}/servers/heartbeat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId: pair.deviceId, ts: ts2, proof: proof2 }) });
+      const revBody = await revRes.json();
+      check('companions: revoked device heartbeat refused', revRes.status === 401 && String(revBody.error || '').includes('revoked'));
+    } finally {
+      srv2.close();
+      if (savedTok3 !== undefined) process.env.BRAHMA_OWNER_TOKEN = savedTok3;
     }
   }
 
