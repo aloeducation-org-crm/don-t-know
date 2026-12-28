@@ -49,6 +49,7 @@ import {
   runSelfHeal,
   saveMemory,
 } from './services/ZaraCapabilitiesClient.ts';
+import { brahmaStatus as brahmaStatusForVoice } from './services/BrahmaClient.ts';
 import { TelemetryService } from './services/TelemetryService.ts';
 import { VoiceAgent, isBanglaText } from './services/VoiceAgent.ts';
 import { SpatialConsole } from './ui/SpatialConsole.ts';
@@ -1119,6 +1120,18 @@ class AloHangarScene extends xb.Script {
         ].filter(Boolean).join('\n');
         this.hud.showAssistantCard({ label: `Reverse Engineering · ${res.url}`, answer: body });
         finish(summary);
+      });
+      return;
+    }
+
+    // ALO BRAHMA — Personal AI Twin (Security Gateway / Audit / Approvals)
+    if (/brahma|ব্রহ্মা|security gateway|approval|অনুমোদন|audit trail|অডিট/.test(q)) {
+      this.hud.openDirectory('brahma');
+      void brahmaStatusForVoice().then((s) => {
+        const msg = s
+          ? (bn ? `ALO BRAHMA চালু। স্বাস্থ্য: ${s.health?.status ?? 'unknown'}, মোড: ${s.health?.mode ?? 'eco'}, অপেক্ষমাণ অনুমোদন: ${s.approvals?.pending ?? 0}। BRAHMA ড্যাশবোর্ড খোলা হয়েছে।` : `ALO BRAHMA is online. Health: ${s.health?.status ?? 'unknown'}, mode: ${s.health?.mode ?? 'eco'}, pending approvals: ${s.approvals?.pending ?? 0}. Dashboard opened.`)
+          : (bn ? 'BRAHMA সার্ভারে পৌঁছানো যায়নি, তবু ড্যাশবোর্ড খুলেছি।' : 'Brahma server unreachable — dashboard opened anyway.');
+        finish(msg);
       });
       return;
     }

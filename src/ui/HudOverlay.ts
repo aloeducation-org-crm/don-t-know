@@ -62,6 +62,7 @@ import {
 } from '../services/AssistantClient.ts';
 import type { VoiceLang, VoiceStatus } from '../services/VoiceAgent.ts';
 import { renderCommandHub } from './CommandHubView.ts';
+import { renderBrahmaView } from './BrahmaView.ts';
 import { TelemetryChartsMount } from './TelemetryCharts.ts';
 
 export interface HudOverlayCallbacks {
@@ -471,6 +472,7 @@ export class HudOverlay {
     this.dirTabsContainer.className = 'bh-dir-tabs';
     const dirTabs: { id: DirectoryTab; label: string }[] = [
       { id: 'hub', label: 'Command Hub (9)' },
+      { id: 'brahma', label: 'ALO BRAHMA 🛡️' },
       { id: 'ubuntu', label: 'ALO Evo (Ubuntu Server)' },
       { id: 'weekly', label: 'Weekly Top 20' },
       { id: 'videos', label: `Builds & Videos (${BUILDONAUT_PROJECTS.length})` },
@@ -914,6 +916,14 @@ export class HudOverlay {
       return;
     }
 
+    if (this.activeTab === 'brahma') {
+      const note = document.createElement('span');
+      note.className = 'bh-item-slug';
+      note.textContent = 'ALO BRAHMA Phase 1 — Security Gateway · Approvals · Audit · Tracker · Memory · Crucible · Hardware.';
+      this.filterTabsContainer.appendChild(note);
+      return;
+    }
+
     if (this.activeTab === 'ubuntu') {
       const note = document.createElement('span');
       note.className = 'bh-item-slug';
@@ -1037,6 +1047,14 @@ export class HudOverlay {
         onToast: (msg) => this.showToast(msg),
         onSpeakReply: (summary, detail) => {
           this.showAssistantCard({ label: 'Zara · Command Hub', answer: `${summary}\n\n${detail}` });
+          this.showToast(summary);
+        },
+      });
+    } else if (this.activeTab === 'brahma') {
+      renderBrahmaView(this.modalBody, {
+        onToast: (msg) => this.showToast(msg),
+        onSpeakReply: (summary, detail) => {
+          this.showAssistantCard({ label: 'ALO BRAHMA', answer: `${summary}\n\n${detail}` });
           this.showToast(summary);
         },
       });

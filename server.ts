@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import { createZaraCapabilitiesRouter, getMemoryContextSummary } from './server/zaraCapabilities.ts';
+import { createBrahmaRouter } from './server/brahma/router.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -640,6 +641,10 @@ app.use(
     invokeNamespaceTask: invokeNamespaceInternal,
   }),
 );
+
+// ALO BRAHMA Phase 1 Foundation — Security Gateway, Audit, Orchestrator,
+// Approvals, Memory Engine, Skill Crucible registry, Hardware core.
+app.use('/api/brahma', createBrahmaRouter());
 
 // ---------- Boot Vite Middleware (Dev) or Static dist/ (Prod) ----------
 async function start() {

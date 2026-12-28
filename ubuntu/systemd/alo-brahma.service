@@ -1,0 +1,34 @@
+[Unit]
+Description=ALO BRAHMA — Personal AI Twin (Phase 1 Foundation)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=alo
+Group=alo
+WorkingDirectory=/opt/alo-brahma
+EnvironmentFile=/opt/alo-brahma/.env
+Environment=NODE_ENV=production
+Environment=BRAHMA_SERVER=A
+ExecStart=/usr/bin/node --experimental-strip-types server.ts
+Restart=on-failure
+RestartSec=5
+StartLimitBurst=5
+# --- systemd hardening (Layer 13/17) ---
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/alo-brahma/data /var/log/alo-brahma
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryMax=1536M
+CPUQuota=150%
+TasksMax=256
+LimitNOFILE=16384
+
+[Install]
+WantedBy=multi-user.target

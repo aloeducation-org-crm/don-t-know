@@ -1598,6 +1598,16 @@ button {
   white-space: nowrap;
 }
 
+/* ===== ALO BRAHMA ===== */
+.bh-brahma-appr-btns { flex-wrap: wrap; }
+.brahmavoice-standby { color: #f5c518; }
+.brahmavoice-listening { color: #22d3ee; }
+.brahmavoice-processing { color: #a78bfa; }
+.brahmavoice-executing { color: #34d399; }
+.brahmavoice-approval-required { color: #fb923c; }
+.brahmavoice-error { color: #f43f5e; }
+.brahmavoice-muted { color: #94a3b8; }
+
 
 
 
