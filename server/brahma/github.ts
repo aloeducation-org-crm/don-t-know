@@ -76,3 +76,44 @@ export async function analyzeRepoTree(owner: string, repo: string): Promise<{ ok
 }
 
 export async function githubList(path: string) { return gh(path); }
+
+// --- Repository intelligence listings (branches / commits / PRs / issues) ---
+function validRepo(owner: string, repo: string): boolean {
+  return /^[A-Za-z0-9_.-]{1,100}$/.test(owner) && /^[A-Za-z0-9_.-]{1,100}$/.test(repo);
+}
+type GhObj = Record<string, unknown>;
+const asArr = (d: unknown): GhObj[] => (Array.isArray(d) ? (d as GhObj[]) : []);
+
+export async function githubBranches(owner: string, repo: string): Promise<{ ok: boolean; branches?: Array<{ name: string; sha: string; protected: boolean }>; error?: string }> {
+  if (!validRepo(owner, repo)) return { ok: false, error: 'Invalid owner/repo format.' };
+  const r = await gh(`/repos/${owner}/${repo}/branches?per_page=50`);
+  if (!r.ok) return { ok: false, error: r.error };
+  return { ok: true, branches: asArr(r.data).map((b) => ({ name: String(b.name || ''), sha: String(((b.commit as GhObj)?.sha as string) || '').slice(0, 7), protected: Boolean(b.protected) })) };
+}
+
+export async function githubCommits(owner: string, repo: string, branch?: string): Promise<{ ok: boolean; commits?: Array<{ sha: string; message: string; author: string; date: string; url: string }>; error?: string }> {
+  if (!validRepo(owner, repo)) return { ok: false, error: 'Invalid owner/repo format.' };
+  if (branch && !/^[A-Za-z0-9_./-]{1,80}$/.test(branch)) return { ok: false, error: 'Invalid branch name.' };
+  const r = await gh(`/repos/${owner}/${repo}/commits?per_page=20${branch ? `&sha=${encodeURIComponent(branch)}` : ''}`);
+  if (!r.ok) return { ok: false, error: r.error };
+  return { ok: true, commits: asArr(r.data).map((c) => {
+    const commit = (c.commit || {}) as GhObj;
+    const author = (commit.author || {}) as GhObj;
+    return { sha: String(c.sha || '').slice(0, 7), message: String(commit.message || '').split('\n')[0].slice(0, 140), author: String(author.name || c.author?.login || ''), date: String(author.date || ''), url: String(c.html_url || '') };
+  }) };
+}
+
+export async function githubPulls(owner: string, repo: string, state = 'open'): Promise<{ ok: boolean; pulls?: Array<{ number: number; title: string; state: string; head: string; base: string; user: string; created: string; url: string }>; error?: string }> {
+  if (!validRepo(owner, repo)) return { ok: false, error: 'Invalid owner/repo format.' };
+  if (!['open', 'closed', 'all'].includes(state)) return { ok: false, error: "Invalid state — use 'open', 'closed' or 'all'." };
+  const r = await gh(`/repos/${owner}/${repo}/pulls?state=${state}&per_page=20`);
+  if (!r.ok) return { ok: false, error: r.error };
+  return { ok: true, pulls: asArr(r.data).map((p) => ({ number: Number(p.number || 0), title: String(p.title || ''), state: String(p.state || ''), head: String((p.head as GhObj)?.ref || ''), base: String((p.base as GhObj)?.ref || ''), user: String((p.user as GhObj)?.login || ''), created: String(p.created_at || ''), url: String(p.html_url || '') })) };
+}
+
+export async function githubIssues(owner: string, repo: string): Promise<{ ok: boolean; issues?: Array<{ number: number; title: string; state: string; user: string; labels: string[]; isPR: boolean; created: string; url: string }>; error?: string }> {
+  if (!validRepo(owner, repo)) return { ok: false, error: 'Invalid owner/repo format.' };
+  const r = await gh(`/repos/${owner}/${repo}/issues?per_page=20&sort=created&direction=desc`);
+  if (!r.ok) return { ok: false, error: r.error };
+  return { ok: true, issues: asArr(r.data).map((i) => ({ number: Number(i.number || 0), title: String(i.title || ''), state: String(i.state || ''), user: String((i.user as GhObj)?.login || ''), labels: asArr(i.labels).map((l) => String(l.name || '')), isPR: Boolean(i.pull_request), created: String(i.created_at || ''), url: String(i.html_url || '') })) };
+}

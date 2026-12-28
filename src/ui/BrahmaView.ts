@@ -2,6 +2,7 @@ import {
   brahmaAddMemory, brahmaAgentTasks, brahmaApprovals, brahmaAudit, brahmaBackupStatus, brahmaCatalog, brahmaComponents, brahmaConversations, brahmaCreateConversation, brahmaCustomerChat, brahmaDecide,
   brahmaDeleteMemory, brahmaDevices, brahmaDocuments, brahmaExecute, brahmaGenerateDoc, brahmaGeocode, brahmaGithubAnalyze, brahmaGithubRepos, brahmaGithubStatus, brahmaHardwareCheck, brahmaHomeAssistant, brahmaMemories, brahmaPairDevice, brahmaPromoteSkill, brahmaProviders, brahmaRollbackSkill, brahmaRoute, brahmaRunAgentTask, brahmaScan, brahmaSelfAudit, brahmaSetMode, brahmaSkills, brahmaSnapshot, brahmaSpotify, brahmaStageSkill, brahmaStatus, brahmaTelemetry, brahmaTestProvider, brahmaTestSkillRun, brahmaVerifyRestore, brahmaVoiceServices,
   brahmaChat, brahmaMemorySearch, brahmaEnqueueTask, brahmaClone, brahmaWsFiles, brahmaWsCheck, brahmaWsDiff, brahmaSecurityEvents, brahmaIncidents,
+  brahmaGithubBranches, brahmaGithubCommits, brahmaGithubPulls, brahmaGithubIssues, brahmaSpotifyPlay, brahmaSpotifyPause, brahmaSpotifyNext,
   getBrahmaToken, setBrahmaToken,
   type BrahmaExecution,
 } from '../services/BrahmaClient.ts';
@@ -224,6 +225,26 @@ export function renderBrahmaView(container: HTMLElement, cb: BrahmaViewCallbacks
     incBtn.addEventListener('click', async () => { try { const d = await brahmaIncidents(); o.textContent = `Detected now: ${d.detectedNow}. Open incidents: ${d.incidents.filter((i) => i.status === 'open').length}\n${d.incidents.slice(0, 5).map((i) => `${i.service}=${i.state} [${i.status}]`).join('\n') || 'No failed services.'}`; } catch (e) { o.textContent = err(e); } });
     const r1 = row(); r1.append(chatIn, chatBtn); const r2 = row(); r2.append(memIn, memBtn, secBtn, incBtn); const r3 = row(); r3.append(wsIn, cloneBtn, checkBtn, diffBtn);
     c.append(r1, r2, r3, o);
+  }
+
+  // 8j GitHub listings + Spotify playback (master-prompt extensions)
+  {
+    const c = makeCard('🐙', 'GitHub Branches · Commits · PRs · Issues — Spotify Playback', 'Real GitHub REST · Spotify control needs Premium + active device (errors shown verbatim, verified via player read)');
+    const o = out();
+    const repoIn = input('owner/repo e.g. aloeducation-org-crm/don-t-know');
+    const branchesBtn = btn('Branches', true); const commitsBtn = btn('Commits'); const pullsBtn = btn('Open PRs'); const issuesBtn = btn('Issues');
+    const playBtn = btn('▶ Play'); const pauseBtn = btn('⏸ Pause'); const nextBtn = btn('⏭ Next');
+    const repo = () => repoIn.value.trim() || 'aloeducation-org-crm/don-t-know';
+    branchesBtn.addEventListener('click', async () => { try { const d = await brahmaGithubBranches(repo()); o.textContent = d.ok && d.branches ? d.branches.map((b) => `${b.name} (${b.sha})${b.protected ? ' [protected]' : ''}`).join('\n') : `Failed: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    commitsBtn.addEventListener('click', async () => { try { const d = await brahmaGithubCommits(repo()); o.textContent = d.ok && d.commits ? d.commits.slice(0, 10).map((x) => `${x.sha} ${x.message}`).join('\n') : `Failed: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    pullsBtn.addEventListener('click', async () => { try { const d = await brahmaGithubPulls(repo()); o.textContent = d.ok && d.pulls ? (d.pulls.map((p) => `#${p.number} ${p.title} (${p.head} → ${p.base})`).join('\n') || 'No open pull requests.') : `Failed: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    issuesBtn.addEventListener('click', async () => { try { const d = await brahmaGithubIssues(repo()); o.textContent = d.ok && d.issues ? (d.issues.slice(0, 12).map((i) => `#${i.number} ${i.title} [${i.state}]${i.isPR ? ' (PR)' : ''}`).join('\n') || 'No issues.') : `Failed: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    playBtn.addEventListener('click', async () => { try { const d = await brahmaSpotifyPlay(); o.textContent = d.detail || d.error || 'done'; } catch (e) { o.textContent = err(e); } });
+    pauseBtn.addEventListener('click', async () => { try { const d = await brahmaSpotifyPause(); o.textContent = d.detail || d.error || 'done'; } catch (e) { o.textContent = err(e); } });
+    nextBtn.addEventListener('click', async () => { try { const d = await brahmaSpotifyNext(); o.textContent = d.detail || d.error || 'done'; } catch (e) { o.textContent = err(e); } });
+    const r1 = row(); r1.append(repoIn, branchesBtn, commitsBtn, pullsBtn, issuesBtn);
+    const r2 = row(); r2.append(playBtn, pauseBtn, nextBtn);
+    c.append(r1, r2, o);
   }
 
   // 8 Catalog: modules/agents/roadmap

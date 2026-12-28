@@ -2,11 +2,14 @@
  * ALO BRAHMA — Document Studio (Stage 7).
  * Real generation with docx/exceljs/pptxgenjs/pdf-lib + validation by
  * re-reading the produced bytes. Extraction: txt/md/csv/json directly;
- * docx/xlsx/pptx via OOXML zip text; PDF text best-effort (pdf-lib has no
- * reader — reported unavailable, never fabricated).
+ * docx/xlsx/pptx via OOXML zip text; PDF via pdfjs-dist text layer (real
+ * reader — previously unavailable); images (png/jpg/webp/bmp) via local
+ * tesseract.js OCR when tessdata is provisioned (ocr.ts), else honest
+ * BLOCKED. Nothing is fabricated: no text layer / no tessdata = error.
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { DATA_DIR, newId, sha256 } from './store.ts';
 import { scanPromptInjection } from './securityGateway.ts';
 
@@ -120,7 +123,7 @@ export function listDocuments(): Array<{ file: string; bytes: number; updatedAt:
 export interface ExtractResult { ok: boolean; kind: string; text: string; meta: Record<string, unknown>; injectionBlocked: boolean; error?: string }
 const stripXml = (xml: string) => xml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 
-export async function extractDocument(fileName: string, buffer: Buffer): Promise<ExtractResult> {
+export async function extractDocument(fileName: string, buffer: Buffer, opts: { ocrLangs?: string[] } = {}): Promise<ExtractResult> {
   const ext = path.extname(fileName).toLowerCase();
   const scan = (text: string) => scanPromptInjection(text).blocked;
   try {
@@ -144,9 +147,28 @@ export async function extractDocument(fileName: string, buffer: Buffer): Promise
       return { ok: text.trim().length > 0, kind: ext.slice(1), text: text.slice(0, 60000), meta: { parts: targets.length, bytes: buffer.length }, injectionBlocked: scan(text), error: text.trim() ? undefined : 'No extractable text in OOXML parts.' };
     }
     if (ext === '.pdf') {
-      return { ok: false, kind: 'pdf', text: '', meta: { bytes: buffer.length }, injectionBlocked: false, error: 'PDF text extraction not available in this build (no reader lib). Image/PDF understanding via Gemini vision requires GEMINI_API_KEY — see /api/vision/analyze. Not fabricated.' };
+      // Real PDF text extraction via pdfjs-dist (legacy CJS build, Node-safe).
+      const requireCjs = createRequire(import.meta.url);
+      const pdfjs = requireCjs('pdfjs-dist/legacy/build/pdf.js') as { getDocument: (p: Record<string, unknown>) => { promise: Promise<{ numPages: number; getPage: (n: number) => Promise<{ getTextContent: () => Promise<{ items: Array<{ str?: string }> }> }> }> } };
+      const pdf = await pdfjs.getDocument({ data: new Uint8Array(buffer), verbosity: 0 }).promise;
+      let text = '';
+      const maxPages = Math.min(pdf.numPages, 50);
+      for (let i = 1; i <= maxPages; i++) {
+        const tc = await (await pdf.getPage(i)).getTextContent();
+        text += tc.items.map((it) => it.str || '').join(' ') + '\n';
+        if (text.length > 60000) break;
+      }
+      text = text.slice(0, 60000);
+      const hasText = text.trim().length > 0;
+      return { ok: hasText, kind: 'pdf', text, meta: { bytes: buffer.length, pages: pdf.numPages, pagesRead: maxPages, chars: text.length, engine: 'pdfjs-dist' }, injectionBlocked: scan(text), error: hasText ? undefined : 'No extractable text layer in this PDF (likely scanned images). OCR applies to image files via the image path, or Gemini vision with GEMINI_API_KEY. Not fabricated.' };
     }
-    return { ok: false, kind: ext || 'unknown', text: '', meta: {}, injectionBlocked: false, error: `Unsupported format '${ext}'. Supported: txt, md, csv, json, docx, xlsx, pptx.` };
+    if (['.png', '.jpg', '.jpeg', '.webp', '.bmp'].includes(ext)) {
+      // Local OCR (tesseract.js). Missing tessdata → honest BLOCKED from ocr.ts.
+      const { ocrImage } = await import('./ocr.ts');
+      const out = await ocrImage(buffer, { langs: opts.ocrLangs && opts.ocrLangs.length ? opts.ocrLangs : ['eng'] });
+      return { ok: out.ok, kind: 'image-ocr', text: out.text, meta: { bytes: buffer.length, engine: out.engine, langs: out.langs, confidence: out.confidence }, injectionBlocked: scan(out.text), error: out.error };
+    }
+    return { ok: false, kind: ext || 'unknown', text: '', meta: {}, injectionBlocked: false, error: `Unsupported format '${ext}'. Supported: txt, md, csv, json, docx, xlsx, pptx, pdf (text layer), png/jpg/webp/bmp (OCR when tessdata provisioned).` };
   } catch (e) {
     return { ok: false, kind: ext, text: '', meta: {}, injectionBlocked: false, error: e instanceof Error ? e.message : String(e) };
   }

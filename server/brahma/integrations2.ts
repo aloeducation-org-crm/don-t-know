@@ -4,6 +4,8 @@
  * voice services (faster-whisper / Piper health by env URL).
  * Unconfigured → BLOCKED with the exact env needed. Secrets never returned.
  */
+import { getSpotifyAccessToken } from './spotifyOAuth.ts';
+
 async function timed(url: string, init: RequestInit = {}, ms = 10000) {
   const t0 = Date.now();
   try {
@@ -138,17 +140,70 @@ export async function spotifyExchangeCode(code: string): Promise<{ ok: boolean; 
   return { ok: true, hasToken: true, detail: `Spotify token obtained (expires ~${expiresIn}s). Store refresh/access token in server vault (SPOTIFY_ACCESS_TOKEN env) — BRAHMA does not expose tokens to the frontend.` };
 }
 
-export async function spotifyApi(path: string): Promise<{ ok: boolean; status: number; data: unknown; error?: string }> {
-  // Prefer the OAuth-stored token (auto-refresh); fall back to a vault-set
-  // SPOTIFY_ACCESS_TOKEN env only when no OAuth connection exists.
+/** Token source: OAuth-stored token (auto-refresh) first, vault env fallback. Never returned to browser. */
+async function resolveSpotifyToken(): Promise<string> {
   let token = (await getSpotifyAccessToken()).token || '';
   if (!token) token = (process.env.SPOTIFY_ACCESS_TOKEN || '').trim();
+  return token;
+}
+
+export async function spotifyApi(path: string): Promise<{ ok: boolean; status: number; data: unknown; error?: string }> {
+  const token = await resolveSpotifyToken();
   if (!token) return { ok: false, status: 0, data: null, error: 'No Spotify token available. Complete the owner connect flow (GET /integrations/spotify/auth-url) so tokens are stored server-side, or set SPOTIFY_ACCESS_TOKEN from your vault.' };
   if (!path.startsWith('/v1/')) return { ok: false, status: 400, data: null, error: 'Only /v1/... Spotify API paths allowed.' };
   const r = await timed(`https://api.spotify.com${path}`, { headers: { Authorization: `Bearer ${token}` } }, 15000);
   let data: unknown = r.body;
   try { data = JSON.parse(r.body); } catch { /* keep text */ }
   return { ok: r.ok, status: r.status, data, error: r.ok ? undefined : `Spotify HTTP ${r.status}: ${r.body.slice(0, 200)}` };
+}
+
+/**
+ * Spotify playback writes (official Web API). Spotify semantics honored:
+ * playback control requires Premium + an active device; the API returns
+ * 404/403 otherwise — we surface that verbatim and NEVER claim playback
+ * without a follow-up GET /v1/me/player verification.
+ */
+export async function spotifyApiWrite(method: 'PUT' | 'POST', path: string, body?: unknown): Promise<{ ok: boolean; status: number; data: unknown; error?: string }> {
+  if (!path.startsWith('/v1/me/player')) return { ok: false, status: 400, data: null, error: 'Only /v1/me/player* write paths allowed.' };
+  const token = await resolveSpotifyToken();
+  if (!token) return { ok: false, status: 0, data: null, error: 'No Spotify token available. Complete the owner connect flow (GET /integrations/spotify/auth-url) first.' };
+  const r = await timed(`https://api.spotify.com${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }, 15000);
+  if (r.status === 204) return { ok: true, status: 204, data: { accepted: true } };
+  let data: unknown = r.body;
+  try { data = JSON.parse(r.body); } catch { /* keep text */ }
+  return { ok: r.ok, status: r.status, data, error: r.ok ? undefined : `Spotify HTTP ${r.status}: ${r.body.slice(0, 240)} (playback needs Premium + an active device; see GET /integrations/spotify/devices)` };
+}
+
+export async function spotifyPlay(deviceId?: string, uri?: string): Promise<{ ok: boolean; verified?: boolean; playback?: { isPlaying: boolean; track: string | null; device: string | null } | null; detail: string; error?: string }> {
+  const qs = deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : '';
+  const w = await spotifyApiWrite('PUT', `/v1/me/player/play${qs}`, uri ? { uris: [uri] } : undefined);
+  if (!w.ok) return { ok: false, detail: `Play command rejected: ${w.error || 'unknown'}`, error: w.error };
+  // Verify via actual player state — acceptance alone is not proof of playback.
+  const p = await spotifyApi('/v1/me/player');
+  const d = (p.ok ? p.data : null) as { is_playing?: boolean; item?: { name?: string }; device?: { name?: string } } | null;
+  if (!p.ok || !d) return { ok: true, verified: false, playback: null, detail: 'Play command accepted by Spotify (204) but player state could not be read back — playback UNVERIFIED.' };
+  const isPlaying = Boolean(d.is_playing);
+  return {
+    ok: true, verified: isPlaying,
+    playback: { isPlaying, track: d.item?.name || null, device: d.device?.name || null },
+    detail: isPlaying ? `Verified playing: "${d.item?.name || 'track'}" on ${d.device?.name || 'device'}.` : 'Play accepted but player reports not playing (no active device/track?) — NOT claimed as playing.',
+  };
+}
+
+export async function spotifyPause(): Promise<{ ok: boolean; detail: string; error?: string }> {
+  const w = await spotifyApiWrite('PUT', '/v1/me/player/pause');
+  if (!w.ok) return { ok: false, detail: `Pause rejected: ${w.error || 'unknown'}`, error: w.error };
+  return { ok: true, detail: 'Pause accepted by Spotify (204).' };
+}
+
+export async function spotifySkip(direction: 'next' | 'previous'): Promise<{ ok: boolean; detail: string; error?: string }> {
+  const w = await spotifyApiWrite('POST', `/v1/me/player/${direction}`);
+  if (!w.ok) return { ok: false, detail: `Skip (${direction}) rejected: ${w.error || 'unknown'}`, error: w.error };
+  return { ok: true, detail: `Skip ${direction} accepted by Spotify (204). Verify via GET /integrations/spotify/player.` };
 }
 
 export async function voiceServicesStatus() {

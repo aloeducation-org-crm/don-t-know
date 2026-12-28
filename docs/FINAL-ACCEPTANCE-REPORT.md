@@ -55,3 +55,16 @@ BLOCKED (unchanged, by design/infrastructure):
 - Windows/Android companions (no source tree/SDK/device in repo or sandbox; backend pairing APIs exist — native acceptance BLOCKED, not faked).
 
 Honesty notes: stub servers were used ONLY for client-contract verification and are labeled as such; no stub result is presented as a real model/account/device result. Lexical memory fallback remains labeled non-semantic. No production push/deploy/failover was performed.
+
+## Addendum — Master-prompt extension pass (2026-12-28, on top of 8a2ec28)
+
+§37 checklist movement this pass (evidence in tests/brahma-extensions.test.ts, 28 checks):
+- "Image and document analysis work with configured services" → **PASS (strengthened)**: PDF text extraction now real via pdfjs-dist (round-trip unit + live API); image OCR real via local tesseract.js eng (+ben model load proven; bn quality on real-world images unproven → stated). Previously PDF extraction was unavailable-by-design.
+- "Repository listing/analysis" family → GitHub branches/commits/pulls/issues **PASS (live real data)**.
+- "Spotify features respect API restrictions" → playback writes implemented with verification + verbatim Spotify errors; real playback still **BLOCKED** (owner Premium token).
+- Server B / deployment / companions / restic-drill / models: **BLOCKED unchanged** (owner/infra gates; exact commands recorded).
+- Dashboard §24 (31 named sections): **PARTIAL** — functional cards exist for all areas; a literal 31-section IA restructure was not performed (risk > value this pass; no dead buttons introduced — new card 8j fully wired).
+
+Defect caught by live smoke: `/ready` ReferenceError (`_vc` alias removed in a prior import edit) — fixed; HTTP-level wiring regression checks added so module-only suites can't miss this class again. A previously lost import in integrations2.ts (parallel-edit race) was likewise restored and is now runtime-covered.
+
+Totals: 164 checks PASS (21+16+36+63+28), tsc clean, build PASS. No production deployment, push, or failover performed. No PARTIAL/BLOCKED item marked PASS.

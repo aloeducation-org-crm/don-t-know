@@ -62,3 +62,16 @@ New/changed implementation (all live- or test-verified as noted):
 Tests: `test:brahma` 21 + `test:brahma:integration` 16 + `test:brahma:gaps` 36 + `test:brahma:production` 63 = **136 PASS** (1 BLOCKED-not-counted: restic drill gate). tsc clean. Build PASS. `npm audit`: 5 vulnerabilities (1 moderate uuid, 4 high: unzipper via exceljs, image-size via pptxgenjs) — all fixes are breaking-major; NOT force-applied (would regress Document Studio). Remediation plan in docs/SECURITY-TEST-REPORT.md.
 
 Production deployment: NOT performed (owner approval + Server A audit required). Server B failover: NOT activated/performed (drill needs owner approval + B audit). Windows/Android: no companion source/SDK/device in repo → BLOCKED (backend pairing APIs exist; native apps not built — not claimed).
+
+## Master-prompt extensions (2026-12-28, on top of 8a2ec28)
+
+Baseline re-verified: 136 checks PASS (21+16+36+63), tsc clean, build PASS at 8a2ec28. New work this pass:
+- **PDF text extraction REAL** (pdfjs-dist legacy build): was the one deliberately-unavailable extraction; now extracts text layer with page meta + injection scan. Unit round-trip + live API verified; scanned PDFs honestly error.
+- **Local OCR REAL** (tesseract.js v7 + provisioned eng/ben tessdata in DATA_DIR/ocr-data, gitignored; `ubuntu/install-ocr-data.sh` provisions on Server A): image extraction via `/documents/extract` with `ocrLangs` option; missing data → honest BLOCKED with exact command. Unit + live verified (eng pipeline + ben model load). Ben OCR *quality* on real Bengali handwriting/photos remains unproven — engine-level proof only, stated honestly.
+- **GitHub intelligence expanded**: branches/commits/pulls/issues REST listings (validated inputs), live-verified real data for don-t-know; dashboard card 8j wired.
+- **Spotify playback writes**: play (with player-state verification — never claims playing from 204 alone), pause, next, previous; Premium/active-device errors surfaced verbatim. Real playback BLOCKED pending owner-token + Premium account (code paths verified by guard/no-token tests + live honest errors).
+- **Defect found & fixed**: `/ready` used removed `_vc` alias → ReferenceError 500 (missed by module-level suites; caught by live smoke). Fixed to `verifyChain()` and added HTTP-level router wiring regression checks (ready/version/spotify-play/unknown-route) to the extensions suite. Also restored a lost `getSpotifyAccessToken` import in integrations2.ts (parallel-edit race) that tsc unexpectedly did not flag — runtime tests now cover that path.
+
+Tests: +28 extension checks → **164 total PASS** (21+16+36+63+28). tsc clean. Build PASS. Live (token mode): GitHub listings real, PDF extract real, OCR extract real, Spotify honest errors, /ready fixed.
+
+Still BLOCKED (unchanged): Server A deployment + audit values, Server B drill, Windows/Android builds (no SDK/device/source), restic binary drill + Ollama/voice models (sandbox egress), Spotify/HA real connections (owner credentials/consent), npm audit 5 breaking-major vulns (deferred plan). Dashboard remains card-based (31-section nav from spec §24 is PARTIAL — cards cover the sections functionally; full IA restructure not done).

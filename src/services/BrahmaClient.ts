@@ -81,3 +81,11 @@ export const brahmaWsDiff = (id: string) => j<{ ok: boolean; stat?: string; diff
 export const brahmaSecurityEvents = () => j<{ securityEvents: Array<{ action: string; result: string; detail: string }>; totalFlagged: number }>(`/api/brahma/security/events`, { headers: headers() });
 export const brahmaIncidents = () => j<{ incidents: Array<{ id: string; service: string; state: string; status: string }>; detectedNow: number }>(`/api/brahma/autoheal/incidents`, { headers: headers() });
 export const brahmaTranscribe = (audioBase64: string) => j<{ ok: boolean; text?: string; detail: string }>(`/api/brahma/voice/transcribe`, { method: 'POST', headers: headers(true), body: JSON.stringify({ audioBase64, mimeType: 'audio/webm' }) });
+// --- Master-prompt extensions: GitHub listings + Spotify playback ---
+export const brahmaGithubBranches = (repo: string) => j<{ ok: boolean; branches?: Array<{ name: string; sha: string; protected: boolean }>; error?: string }>(`/api/brahma/github/${repo}/branches`, { headers: headers() });
+export const brahmaGithubCommits = (repo: string) => j<{ ok: boolean; commits?: Array<{ sha: string; message: string; author: string; date: string }>; error?: string }>(`/api/brahma/github/${repo}/commits`, { headers: headers() });
+export const brahmaGithubPulls = (repo: string) => j<{ ok: boolean; pulls?: Array<{ number: number; title: string; head: string; base: string; user: string }>; error?: string }>(`/api/brahma/github/${repo}/pulls?state=open`, { headers: headers() });
+export const brahmaGithubIssues = (repo: string) => j<{ ok: boolean; issues?: Array<{ number: number; title: string; state: string; user: string; isPR: boolean }>; error?: string }>(`/api/brahma/github/${repo}/issues`, { headers: headers() });
+export const brahmaSpotifyPlay = () => j<{ ok: boolean; verified?: boolean; detail: string; error?: string }>(`/api/brahma/integrations/spotify/play`, { method: 'POST', headers: headers(true), body: '{}' });
+export const brahmaSpotifyPause = () => j<{ ok: boolean; detail: string; error?: string }>(`/api/brahma/integrations/spotify/pause`, { method: 'POST', headers: headers(true), body: '{}' });
+export const brahmaSpotifyNext = () => j<{ ok: boolean; detail: string; error?: string }>(`/api/brahma/integrations/spotify/next`, { method: 'POST', headers: headers(true), body: '{}' });
