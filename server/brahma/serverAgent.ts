@@ -109,12 +109,48 @@ export async function collectTelemetry(): Promise<Record<string, Metric<unknown>
   for (const name of APPROVED_SERVICES.slice(0, 4)) {
     if (!SERVICE_RE.test(name)) continue;
     const r = await execAllowlisted('/usr/bin/systemctl', ['is-active', name], 3000);
-    services[name] = r.ok ? r.value || 'active' : 'unavailable';
+    // systemctl prints active|inactive|failed|unknown even on non-zero exit — preserve real state.
+    const state = (r.value || '').split('\n')[0].trim();
+    services[name] = ['active', 'inactive', 'failed', 'deactivating', 'activating'].includes(state) ? state : 'unavailable';
   }
   out.services = { value: services, source: 'systemctl is-active (allowlist)', status: Object.values(services).some((v) => v !== 'unavailable') ? 'ok' : 'unavailable', ts };
   const docker = await execAllowlisted('/usr/bin/docker', ['ps', '--format', '{{.Names}} {{.Status}}'], 3000).catch(() => ({ value: '', ok: false }));
   out.dockerContainers = { value: docker.ok ? docker.value.split('\n').filter(Boolean) : null, source: 'docker ps', status: docker.ok ? 'ok' : 'unavailable', ts };
   return out;
+}
+
+/** Auto-heal detection: failed/inactive approved services → incidents (never auto-fix). */
+export function detectIncidents(telemetry: Record<string, { value: unknown; status: string }>): { created: number; incidents: ReturnType<typeof listIncidents> } {
+  const svc = (telemetry.services?.value || {}) as Record<string, string>;
+  const s = getStore();
+  let created = 0;
+  for (const [name, state] of Object.entries(svc)) {
+    if ((state === 'failed' || state === 'inactive') && !s.incidents.some((i) => i.service === name && i.status === 'open' && i.state === state)) {
+      s.incidents.push({
+        id: newId('inc'), ts: new Date().toISOString(), service: name, state,
+        evidence: `systemctl is-active ${name} → ${state}`,
+        fixProposal: `Staged only: inspect journal (journalctl -u ${name}), test fix in staging, owner approval required before restart/repair. No automatic change made.`,
+        status: 'open',
+      });
+      created++;
+    }
+  }
+  if (created) { s.incidents = s.incidents.slice(-100); touch(); }
+  return { created, incidents: listIncidents() };
+}
+export function listIncidents() { return [...getStore().incidents].sort((a, b) => b.ts.localeCompare(a.ts)); }
+export function requestIncidentFix(id: string): { ok: boolean; error?: string } {
+  const inc = getStore().incidents.find((i) => i.id === id);
+  if (!inc) return { ok: false, error: 'Incident not found.' };
+  inc.status = 'awaiting-approval'; touch();
+  audit('system', 'agent', `autoheal:fix-request:${inc.service}`, 'info', `${inc.id}: owner approval required before any change`);
+  return { ok: true };
+}
+export function setIncidentStatus(id: string, status: 'applied-verified' | 'rolled-back'): boolean {
+  const inc = getStore().incidents.find((i) => i.id === id);
+  if (!inc) return false;
+  inc.status = status; touch();
+  return true;
 }
 
 export async function recordHeartbeat(deviceId: string): Promise<ServerReport> {

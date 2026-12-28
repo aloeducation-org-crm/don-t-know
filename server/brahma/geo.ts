@@ -48,4 +48,33 @@ export async function route(from: { lat: number; lon: number }, to: { lat: numbe
   };
 }
 
-export const POI_NOTE = 'Hospitals/ATM/fuel POI require Overpass/Nominatim queries with real coordinates — use POST /geospatial/geocode first, then owner-configured Overpass endpoint. No invented POI data.';
+export const POI_NOTE = 'POI via Overpass API (real OSM data). No invented POI data.';
+
+/** Real POI search via Overpass (OSM). kind: hospital|pharmacy|atm|fuel */
+export async function poiSearch(lat: number, lon: number, kind: string, radiusM = 3000) {
+  const ts = new Date().toISOString();
+  const amenity: Record<string, string> = { hospital: 'hospital', pharmacy: 'pharmacy', atm: 'atm', fuel: 'fuel', restaurant: 'restaurant', cafe: 'cafe' };
+  const a = amenity[kind];
+  if (!a) return { ok: false, source: 'overpass-api.de', ts, error: `Unsupported POI kind '${kind}'. Supported: ${Object.keys(amenity).join(', ')}.` };
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return { ok: false, source: 'overpass-api.de', ts, error: 'Valid lat/lon required (geocode first).' };
+  const r = Math.min(Math.max(radiusM, 100), 25000);
+  const query = `[out:json][timeout:20];(node["amenity"="${a}"](around:${r},${lat},${lon});way["amenity"="${a}"](around:${r},${lat},${lon}););out center 15;`;
+  try {
+    const res = await fetch('https://overpass-api.de/api/interpreter', {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'ALO-Brahma-Geospatial/1.0' },
+      body: `data=${encodeURIComponent(query)}`, signal: AbortSignal.timeout(25000),
+    });
+    const text = await res.text();
+    if (!res.ok) return { ok: false, source: 'overpass-api.de', ts, error: `Overpass HTTP ${res.status}: ${text.slice(0, 160)}` };
+    const j = JSON.parse(text);
+    const els = (Array.isArray(j.elements) ? j.elements : []).map((e: Record<string, unknown>) => {
+      const tags = (e.tags || {}) as Record<string, string>;
+      const elat = typeof e.lat === 'number' ? e.lat : ((e.center as Record<string, unknown>)?.lat as number);
+      const elon = typeof e.lon === 'number' ? e.lon : ((e.center as Record<string, unknown>)?.lon as number);
+      return { name: tags.name || '(unnamed)', lat: elat, lon: elon, distanceKm: typeof elat === 'number' ? haversineKm(lat, lon, elat, elon) : null, tags: { amenity: tags.amenity, healthcare: tags.healthcare, opening_hours: tags.opening_hours } };
+    }).filter((x: { lat: number }) => Number.isFinite(x.lat)).sort((x: { distanceKm: number }, y: { distanceKm: number }) => x.distanceKm - y.distanceKm);
+    return { ok: true, source: 'overpass-api.de (OpenStreetMap)', ts, kind, radiusM: r, count: els.length, pois: els };
+  } catch (e) {
+    return { ok: false, source: 'overpass-api.de', ts, error: e instanceof Error ? e.message : String(e) };
+  }
+}

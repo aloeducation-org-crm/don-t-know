@@ -17,3 +17,18 @@ BLOCKED: Server B failover drill · Windows/Android apps (SDK+device) · Spotify
 1) Set BRAHMA_OWNER_TOKEN (+ provider/GitHub/HA/Spotify env) on Server A via 0600 env/systemd-creds. 2) Approve Server A audit + deployment window. 3) Run ollama serve + pull model; set OLLAMA_URL. 4) Init restic off-site repo; schedule backup; run restore drill. 5) Seed customer KB. 6) Pair Server A/B agents; drill failover before enabling.
 ## Risks
 JSON single-writer store (scale→PostgreSQL documented); bearer-token auth until passkey/proxy MFA; subprocess sandbox lacks net-namespace locally; geo/flight sources need owner-configured endpoints.
+
+## Addendum — Gap-closure pass (2026-12-28)
+
+New live evidence (sandbox, token mode, NODE_EXTRA_CA_CERTS for sandbox TLS only):
+- `POST /chat` health → real telemetry answer via gateway; injection → blocked (audited); plain question → honest `ok:false` "No verified answering provider" (Ollama unreachable here; egress denied by policy) — no fabricated answer.
+- `POST /memory/search` → `mode:"lexical"`, note admits NOT semantic; score 0.5183 high-confidence match.
+- `POST /agent-tasks/enqueue` → 202 queued → completed with supervisor evidence.
+- Coding workspace: real clone (branch main) → write BRAHMA_SMOKE.md → `lint` check PASS (npm install + tsc in isolated workspace) → git status shows untracked smoke file + lockfile → push returns 403 `needsApproval` + approval id (protected-branch second layer also refuses main even with token).
+- `.env` read refused; `../` traversal refused (live).
+- SSE `/chat/stream` meta→chunk→done frames verified.
+- Voice transcribe unconfigured → HTTP 503 with exact env var. Spotify profile → honest token-missing error. HA lock call → 403 approval gate created before any HA traffic.
+- Security events endpoint returns audit chain + blocked injection events; guest → 401 in token mode.
+- Tests: 21 + 16 + 36 gap checks all passing; tsc/build clean.
+
+Acceptance movement: chat routing/streaming, semantic-memory path, async queue, coding workspace, voice proxies, Spotify/HA call paths, POI, power check, incidents, security-events move PARTIAL → implemented-with-honest-runtime-gating (pending Server A binaries/credentials for full PASS). No previously-PASS item regressed. BLOCKED items unchanged (Server B drill, companion builds, production deploy, Spotify consent, HA config).

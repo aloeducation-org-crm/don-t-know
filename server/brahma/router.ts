@@ -26,6 +26,16 @@ import { runSkillTest } from './sandboxRunner.ts';
 import { listSkills as listAllSkills } from './skillCrucible.ts';
 import { homeAssistantTest, homeAssistantStates, spotifyStatus, voiceServicesStatus } from './integrations2.ts';
 import { createSnapshot, resticStatus, verifySnapshotRestore, listBackups } from './backup.ts';
+import { brahmaChat, brahmaChatStream, summariseConversation, setPersonality, getPersonality } from './chatCore.ts';
+import { searchMemories } from './semanticMemory.ts';
+import { updateMemory, exportMemories, importMemories, looksLikeSecret } from './memoryEngine.ts';
+import { enqueueAgentTask, queueStats, setAgentConfig } from './agentTasks.ts';
+import { cloneWorkspace, listWorkspaces, listWorkspaceFiles, readWorkspaceFile, writeWorkspaceFile, runWorkspaceCheck, workspaceDiff, pushWorkspace } from './codingWorkspace.ts';
+import { transcribeAudio, synthesizeSpeech } from './voiceServices.ts';
+import { homeAssistantCall, HA_DISRUPTIVE_DOMAINS, spotifyExchangeCode, spotifyApi } from './integrations2.ts';
+import { poiSearch } from './geo.ts';
+import { powerCheck } from './hardware.ts';
+import { detectIncidents, listIncidents, requestIncidentFix, setIncidentStatus } from './serverAgent.ts';
 import { verifyChain as _vc } from './audit.ts';
 
 function id(req: Request): BrahmaIdentity { return resolveIdentity(req); }
@@ -34,8 +44,19 @@ function denyWrite(identity: BrahmaIdentity, res: Response): boolean {
   return false;
 }
 
+const requestLog: Array<{ ts: string; method: string; path: string; status: number; ms: number }> = [];
+
 export function createBrahmaRouter(): Router {
   const r = Router();
+  // Structured request log (no bodies/secrets) + error ring.
+  r.use((req, res, next) => {
+    const t0 = Date.now();
+    res.on('finish', () => {
+      requestLog.push({ ts: new Date().toISOString(), method: req.method, path: req.baseUrl + req.path, status: res.statusCode, ms: Date.now() - t0 });
+      if (requestLog.length > 300) requestLog.shift();
+    });
+    next();
+  });
 
   r.get('/status', (req, res) => {
     const identity = id(req);
@@ -366,6 +387,224 @@ export function createBrahmaRouter(): Router {
     s.customerKb = [item, ...s.customerKb].slice(0, 200); touch();
     audit(identity.id, identity.role, 'customer:kb:add', 'allowed', item.question);
     res.status(201).json({ ok: true, item });
+  });
+
+  // ===== Stage 1: Routed AI chat + streaming + personality =====
+  r.post('/chat', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const text = String(req.body?.message || req.body?.text || '').trim().slice(0, 4000);
+    if (!text) { res.status(400).json({ ok: false, error: 'message required' }); return; }
+    const out = await brahmaChat(identity, text, { mode: req.body?.mode, dataClass: req.body?.dataClass, conversationId: req.body?.conversationId });
+    // Persist to conversation when provided.
+    if (req.body?.conversationId) {
+      const conv = getStore().conversations.find((c) => c.id === req.body.conversationId);
+      if (conv) {
+        conv.messages.push({ ts: new Date().toISOString(), role: 'owner', text: redactSecrets(text) });
+        if (out.answer) conv.messages.push({ ts: new Date().toISOString(), role: 'assistant', text: out.answer.slice(0, 4000) });
+        conv.updatedAt = new Date().toISOString(); touch();
+      }
+    }
+    res.status(out.ok ? 200 : 503).json({ ok: out.ok, ...out });
+  });
+  r.post('/chat/stream', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const text = String(req.body?.message || req.body?.text || '').trim().slice(0, 4000);
+    if (!text) { res.status(400).json({ ok: false, error: 'message required' }); return; }
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    try {
+      for await (const ev of brahmaChatStream(identity, text, { mode: req.body?.mode, dataClass: req.body?.dataClass })) {
+        res.write(`event: ${ev.type}\ndata: ${JSON.stringify({ data: ev.data, meta: ev.meta || undefined })}\n\n`);
+      }
+    } catch (e) {
+      res.write(`event: error\ndata: ${JSON.stringify({ data: e instanceof Error ? e.message : 'stream failed' })}\n\n`);
+    }
+    res.end();
+  });
+  r.get('/personality', (_req, res) => res.json({ ok: true, note: getPersonality() }));
+  r.post('/personality', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    setPersonality(String(req.body?.note || ''));
+    audit(identity.id, identity.role, 'personality:set', 'allowed', getPersonality().slice(0, 80));
+    res.json({ ok: true, note: getPersonality() });
+  });
+  r.post('/conversations/:cid/summarise', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const conv = getStore().conversations.find((c) => c.id === req.params.cid);
+    if (!conv) { res.status(404).json({ ok: false, error: 'Conversation not found.' }); return; }
+    res.json({ ok: true, summary: summariseConversation(conv.messages) });
+  });
+
+  // ===== Memory: semantic search, correction, export/import =====
+  r.post('/memory/search', async (req, res) => {
+    const out = await searchMemories(String(req.body?.query || ''), { type: req.body?.type, limit: req.body?.limit, embedModel: req.body?.embedModel });
+    res.json({ ok: true, ...out });
+  });
+  r.patch('/memory/:id', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    if (looksLikeSecret(String(req.body?.value || ''))) { res.status(400).json({ ok: false, error: 'Refused: looks like a credential.' }); return; }
+    const out = updateMemory(String(req.params.id), String(req.body?.value || ''));
+    if (!out.ok) { res.status(400).json({ ok: false, error: out.error }); return; }
+    audit(identity.id, identity.role, 'memory:correct', 'allowed', out.item!.key);
+    res.json({ ok: true, item: out.item });
+  });
+  r.get('/memory/export', (req, res) => {
+    const identity = id(req);
+    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required for export.' }); return; }
+    // Secrets are refused at write-time, so export never contains credentials by construction.
+    res.json({ ok: true, ...exportMemories() });
+  });
+  r.post('/memory/import', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const incoming = Array.isArray(req.body?.memories) ? req.body.memories : [];
+    const out = importMemories(incoming, identity.id);
+    audit(identity.id, identity.role, 'memory:import', 'allowed', JSON.stringify(out));
+    res.status(201).json({ ok: true, ...out });
+  });
+
+  // ===== Async agent queue + agent config =====
+  r.get('/agent-tasks/queue', (_req, res) => res.json({ ok: true, queue: queueStats() }));
+  r.post('/agent-tasks/enqueue', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = enqueueAgentTask(identity, String(req.body?.agentId || 'orchestrator'), String(req.body?.title || 'check health status'));
+    res.status(out.ok ? 202 : 400).json({ ok: out.ok, task: out.task, error: out.error, queue: queueStats() });
+  });
+  r.patch('/agents/:id/config', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    if (identity.role !== 'owner') { res.status(403).json({ ok: false, error: 'Agent config requires owner.' }); return; }
+    setAgentConfig(String(req.params.id), { model: req.body?.model, enabled: req.body?.enabled, note: String(req.body?.note || '').slice(0, 500) });
+    audit(identity.id, identity.role, `agent:config:${req.params.id}`, 'allowed', JSON.stringify(req.body).slice(0, 120));
+    res.json({ ok: true, config: getStore().agentConfigs[String(req.params.id)] });
+  });
+
+  // ===== Coding workspace (Stage 5) =====
+  r.get('/coding/workspaces', (_req, res) => res.json({ ok: true, workspaces: listWorkspaces() }));
+  r.post('/coding/clone', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const [owner, repo] = String(req.body?.repo || '').split('/');
+    if (!owner || !repo) { res.status(400).json({ ok: false, error: 'repo must be owner/name' }); return; }
+    const out = await cloneWorkspace(owner, repo, req.body?.branch ? String(req.body.branch) : undefined);
+    res.status(out.ok ? 201 : 502).json({ ok: out.ok, workspace: out.workspace, error: out.error });
+  });
+  r.get('/coding/:wsid/files', (req, res) => res.json({ ok: true, ...listWorkspaceFiles(String(req.params.wsid), String(req.query.sub || '')) }));
+  r.get('/coding/:wsid/file', (req, res) => {
+    const out = readWorkspaceFile(String(req.params.wsid), String(req.query.path || ''));
+    res.status(out.ok ? 200 : 400).json({ ok: out.ok, content: out.content, size: out.size, error: out.error });
+  });
+  r.put('/coding/:wsid/file', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = writeWorkspaceFile(String(req.params.wsid), String(req.body?.path || ''), String(req.body?.content || ''));
+    res.status(out.ok ? 200 : 400).json({ ok: out.ok, error: out.error });
+  });
+  r.post('/coding/:wsid/check', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = await runWorkspaceCheck(String(req.params.wsid), String(req.body?.script || 'test'));
+    res.json({ ok: out.ok, ...out });
+  });
+  r.get('/coding/:wsid/diff', async (req, res) => res.json({ ok: true, ...(await workspaceDiff(String(req.params.wsid))) }));
+  r.post('/coding/:wsid/push', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const ws = listWorkspaces().find((w) => w.id === req.params.wsid);
+    if (!ws) { res.status(404).json({ ok: false, error: 'Workspace not found.' }); return; }
+    const action = `push:${ws.owner}/${ws.repo}`;
+    const token = String(req.body?.capabilityToken || '');
+    const preview = verifyCapabilityToken(token, action);
+    if (!preview.ok) {
+      const approval = createApproval(identity, action, 'approval', `Push BRAHMA workspace ${ws.id} changes to a new alo/brahma/* branch (never protected).`, { workspaceId: ws.id });
+      res.status(403).json({ ok: false, needsApproval: true, approvalId: approval.id, detail: `Owner approval required. ${preview.reason} Approval ${approval.id} created — decide it, then retry push with the issued capability token.` });
+      return;
+    }
+    const out = await pushWorkspace(String(req.params.wsid), String(req.body?.message || ''), token, verifyCapabilityToken);
+    res.status(out.ok ? 200 : 502).json({ ok: out.ok, error: out.error, detail: out.detail });
+  });
+
+  // ===== Voice proxies (Stage 2) =====
+  r.post('/voice/transcribe', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = await transcribeAudio(String(req.body?.audioBase64 || ''), String(req.body?.mimeType || 'audio/webm'), req.body?.language);
+    res.status(out.ok ? 200 : 503).json({ ok: out.ok, ...out });
+  });
+  r.post('/voice/synthesize', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = await synthesizeSpeech(String(req.body?.text || ''), req.body?.voice, req.body?.language);
+    res.status(out.ok ? 200 : 503).json({ ok: out.ok, ...out });
+  });
+
+  // ===== Spotify / Home Assistant calls (Stage 8/10) =====
+  r.post('/integrations/spotify/exchange', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = await spotifyExchangeCode(String(req.body?.code || ''));
+    res.json({ ok: out.ok, ...out });
+  });
+  r.get('/integrations/spotify/profile', async (_req, res) => { const r0 = await spotifyApi('/v1/me'); res.json({ ok: r0.ok, status: r0.status, profile: r0.ok ? r0.data : undefined, error: r0.error }); });
+  r.get('/integrations/spotify/devices', async (_req, res) => { const r0 = await spotifyApi('/v1/me/player/devices'); res.json({ ok: r0.ok, status: r0.status, data: r0.ok ? r0.data : undefined, error: r0.error }); });
+  r.get('/integrations/spotify/player', async (_req, res) => { const r0 = await spotifyApi('/v1/me/player'); res.json({ ok: r0.ok, status: r0.status, data: r0.ok ? r0.data : undefined, error: r0.error, note: r0.status === 204 ? 'Nothing playing (Spotify 204).' : undefined }); });
+  r.post('/integrations/home-assistant/call', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const domain = String(req.body?.domain || ''), service = String(req.body?.service || ''), entityId = String(req.body?.entityId || '');
+    if (!domain || !service || !entityId) { res.status(400).json({ ok: false, error: 'domain, service, entityId required' }); return; }
+    if (HA_DISRUPTIVE_DOMAINS.includes(domain)) {
+      const approval = createApproval(identity, `home-assistant:${domain}.${service}:${entityId}`, 'approval', `Disruptive smart-home action ${domain}.${service} on ${entityId}.`, { data: req.body?.data || {} });
+      res.status(403).json({ ok: false, needsApproval: true, approvalId: approval.id, detail: `Domain '${domain}' is disruptive — owner approval ${approval.id} required before execution.` });
+      return;
+    }
+    const out = await homeAssistantCall(domain, service, entityId, req.body?.data || {});
+    audit(identity.id, identity.role, `ha:call:${domain}.${service}`, out.ok ? 'executed' : 'failed', entityId);
+    res.status(out.ok ? 200 : 502).json({ ok: out.ok, ...out });
+  });
+
+  // ===== Geospatial POI (Stage 8) =====
+  r.post('/geospatial/poi', async (req, res) => {
+    const out = await poiSearch(Number(req.body?.lat), Number(req.body?.lon), String(req.body?.kind || 'hospital'), Number(req.body?.radiusM || 3000));
+    res.json({ ok: true, ...out });
+  });
+
+  // ===== Hardware power (Stage 7) =====
+  r.post('/hardware/power', (req, res) => {
+    const sensors = Array.isArray(req.body?.sensors) ? req.body.sensors.map(String) : [];
+    res.json({ ok: true, power: powerCheck(String(req.body?.board || 'esp32'), sensors, req.body?.supplyMa ? Number(req.body.supplyMa) : undefined) });
+  });
+
+  // ===== Auto-heal incidents (Stage 6) =====
+  r.get('/autoheal/incidents', async (_req, res) => {
+    const telemetry = await collectTelemetry();
+    const det = detectIncidents(telemetry as unknown as Record<string, { value: unknown; status: string }>);
+    res.json({ ok: true, detectedNow: det.created, incidents: det.incidents, services: telemetry.services });
+  });
+  r.post('/autoheal/incidents/:id/request-fix', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = requestIncidentFix(String(req.params.id));
+    res.status(out.ok ? 200 : 404).json({ ok: out.ok, error: out.error, note: out.ok ? 'Fix staged for owner review only — nothing applied automatically.' : undefined });
+  });
+  r.post('/autoheal/incidents/:id/status', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const st = req.body?.status === 'rolled-back' ? 'rolled-back' : 'applied-verified';
+    res.json({ ok: setIncidentStatus(String(req.params.id), st) });
+  });
+
+  // ===== Security Center extras + observability =====
+  r.get('/security/events', (req, res) => {
+    const identity = id(req);
+    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required.' }); return; }
+    const events = listAudit(200).filter((e) => ['denied', 'blocked', 'failed'].includes(e.result));
+    res.json({
+      ok: true, securityEvents: events.slice(0, 50), totalFlagged: events.length,
+      chain: verifyChain(), authMode: authMode(),
+      pendingApprovals: approvalStats().pending,
+      revokedDevices: listDevices().filter((d) => d.status === 'revoked').length,
+      note: 'Failed-auth and denied actions are audit-logged at the gateway (see /audit). Injection events appear as chat:injection / blocked results.',
+    });
+  });
+  r.get('/observability/requests', (req, res) => {
+    const identity = id(req);
+    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required.' }); return; }
+    res.json({ ok: true, requests: requestLog.slice(-80), retention: 'last 300 in-process; Server A: journald/logrotate' });
+  });
+  r.get('/ready/deep', async (req, res) => {
+    const identity = id(req);
+    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required.' }); return; }
+    res.json({ ok: true, chain: verifyChain(), providers: await providerStatuses(), queue: queueStats(), store: storeStats() });
   });
 
   return r;

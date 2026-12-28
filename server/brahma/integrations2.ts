@@ -47,6 +47,50 @@ export function spotifyStatus() {
   };
 }
 
+/** Home Assistant service call. Router gates disruptive domains behind approval. */
+export async function homeAssistantCall(domain: string, service: string, entityId: string, data: Record<string, unknown> = {}) {
+  const base = (process.env.HOMEASSISTANT_URL || '').replace(/\/$/, '');
+  const token = (process.env.HOMEASSISTANT_TOKEN || '').trim();
+  if (!base || !token) return { ok: false, error: 'HOMEASSISTANT_URL/TOKEN not configured.' };
+  if (!/^[a-z_]+\.[a-z_]+$/.test(`${domain}.${service}`)) return { ok: false, error: 'Invalid domain/service format.' };
+  const entityDomain = entityId.split('.')[0];
+  if (entityDomain && domain !== entityDomain && domain !== 'homeassistant') return { ok: false, error: `Domain '${domain}' does not match entity '${entityId}'.` };
+  const r = await timed(`${base}/api/services/${domain}/${service}`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ entity_id: entityId, ...data }),
+  }, 15000);
+  return { ok: r.ok, status: r.status, detail: r.ok ? `HA ${domain}.${service} → ${entityId} accepted (HTTP ${r.status}). Verify state via /states.` : `HA HTTP ${r.status}: ${r.body.slice(0, 200)}`, error: r.ok ? undefined : r.body.slice(0, 200) };
+}
+export const HA_DISRUPTIVE_DOMAINS = ['lock', 'alarm_control_panel', 'climate', 'cover', 'fan'];
+
+/** Spotify: exchange OAuth code server-side (secrets never leave server). */
+export async function spotifyExchangeCode(code: string): Promise<{ ok: boolean; hasToken: boolean; error?: string; detail: string }> {
+  const clientId = (process.env.SPOTIFY_CLIENT_ID || '').trim();
+  const clientSecret = (process.env.SPOTIFY_CLIENT_SECRET || '').trim();
+  const redirect = (process.env.SPOTIFY_REDIRECT_URI || '').trim();
+  if (!clientId || !clientSecret || !redirect) return { ok: false, hasToken: false, detail: 'Set SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, SPOTIFY_REDIRECT_URI in server env first.' };
+  if (!code) return { ok: false, hasToken: false, detail: 'Authorization code required (from Spotify redirect URL ?code=…).' };
+  const basic = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
+  const body = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirect });
+  const r = await timed('https://accounts.spotify.com/api/token', {
+    method: 'POST', headers: { Authorization: `Basic ${basic}`, 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString(),
+  });
+  if (!r.ok) return { ok: false, hasToken: false, error: r.body.slice(0, 200), detail: `Token exchange HTTP ${r.status}.` };
+  let expiresIn = 0; try { expiresIn = Number((JSON.parse(r.body) as { expires_in?: number }).expires_in || 0); } catch { /* ignore */ }
+  // NOTE: access token is NOT returned to browser. Production stores it in vault (systemd-creds) — here we only prove exchange works; owner sets SPOTIFY_ACCESS_TOKEN from vault flow.
+  return { ok: true, hasToken: true, detail: `Spotify token obtained (expires ~${expiresIn}s). Store refresh/access token in server vault (SPOTIFY_ACCESS_TOKEN env) — BRAHMA does not expose tokens to the frontend.` };
+}
+
+export async function spotifyApi(path: string): Promise<{ ok: boolean; status: number; data: unknown; error?: string }> {
+  const token = (process.env.SPOTIFY_ACCESS_TOKEN || '').trim();
+  if (!token) return { ok: false, status: 0, data: null, error: 'SPOTIFY_ACCESS_TOKEN not set (complete OAuth exchange, store token server-side).' };
+  if (!path.startsWith('/v1/')) return { ok: false, status: 400, data: null, error: 'Only /v1/... Spotify API paths allowed.' };
+  const r = await timed(`https://api.spotify.com${path}`, { headers: { Authorization: `Bearer ${token}` } }, 15000);
+  let data: unknown = r.body;
+  try { data = JSON.parse(r.body); } catch { /* keep text */ }
+  return { ok: r.ok, status: r.status, data, error: r.ok ? undefined : `Spotify HTTP ${r.status}: ${r.body.slice(0, 200)}` };
+}
+
 export async function voiceServicesStatus() {
   const whisper = (process.env.FASTER_WHISPER_URL || '').replace(/\/$/, '');
   const piper = (process.env.PIPER_TTS_URL || '').replace(/\/$/, '');

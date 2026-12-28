@@ -68,3 +68,16 @@ export const brahmaHomeAssistant = () => j<{ connection: { ok: boolean; detail: 
 export const brahmaSpotify = () => j<{ spotify: { configured: boolean; detail: string; authUrl: string | null } }>(`/api/brahma/integrations/spotify`, { headers: headers() });
 export const brahmaVoiceServices = () => j<{ services: Array<{ id: string; ok?: boolean; detail: string }> }>(`/api/brahma/integrations/voice-services`, { headers: headers() });
 export const brahmaCustomerChat = (message: string, sessionId?: string) => j<{ answer: string; refused?: boolean; sessionId: string }>(`/api/brahma/customer/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message, sessionId, lang: 'bn-BD' }) });
+// --- Stage 1 follow-up: chat, semantic memory, coding, security ---
+export const brahmaChat = (message: string, opts: { mode?: string; dataClass?: string; conversationId?: string } = {}) => j<{ ok: boolean; answer: string; provider?: string; model?: string; actionClass?: string; error?: string }>(`/api/brahma/chat`, { method: 'POST', headers: headers(true), body: JSON.stringify({ message, ...opts }) });
+export const brahmaPersonality = () => j<{ note: string }>(`/api/brahma/personality`, { headers: headers() });
+export const brahmaSetPersonality = (note: string) => j(`/api/brahma/personality`, { method: 'POST', headers: headers(true), body: JSON.stringify({ note }) });
+export const brahmaMemorySearch = (query: string) => j<{ mode: string; results: Array<{ score: number; memory: { value: string; type: string } }>; note: string }>(`/api/brahma/memory/search`, { method: 'POST', headers: headers(true), body: JSON.stringify({ query }) });
+export const brahmaEnqueueTask = (agentId: string, title: string) => j<{ ok: boolean; task?: { id: string; status: string } }>(`/api/brahma/agent-tasks/enqueue`, { method: 'POST', headers: headers(true), body: JSON.stringify({ agentId, title }) });
+export const brahmaClone = (repo: string) => j<{ ok: boolean; workspace?: { id: string; branch: string }; error?: string }>(`/api/brahma/coding/clone`, { method: 'POST', headers: headers(true), body: JSON.stringify({ repo }) });
+export const brahmaWsFiles = (id: string) => j<{ files?: string[]; error?: string }>(`/api/brahma/coding/${id}/files`, { headers: headers() });
+export const brahmaWsCheck = (id: string, script: string) => j<{ ok: boolean; note: string; stderr: string }>(`/api/brahma/coding/${id}/check`, { method: 'POST', headers: headers(true), body: JSON.stringify({ script }) });
+export const brahmaWsDiff = (id: string) => j<{ ok: boolean; stat?: string; diff?: string }>(`/api/brahma/coding/${id}/diff`, { headers: headers() });
+export const brahmaSecurityEvents = () => j<{ securityEvents: Array<{ action: string; result: string; detail: string }>; totalFlagged: number }>(`/api/brahma/security/events`, { headers: headers() });
+export const brahmaIncidents = () => j<{ incidents: Array<{ id: string; service: string; state: string; status: string }>; detectedNow: number }>(`/api/brahma/autoheal/incidents`, { headers: headers() });
+export const brahmaTranscribe = (audioBase64: string) => j<{ ok: boolean; text?: string; detail: string }>(`/api/brahma/voice/transcribe`, { method: 'POST', headers: headers(true), body: JSON.stringify({ audioBase64, mimeType: 'audio/webm' }) });

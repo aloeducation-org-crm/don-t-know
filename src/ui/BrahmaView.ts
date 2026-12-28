@@ -1,6 +1,7 @@
 import {
   brahmaAddMemory, brahmaAgentTasks, brahmaApprovals, brahmaAudit, brahmaBackupStatus, brahmaCatalog, brahmaComponents, brahmaConversations, brahmaCreateConversation, brahmaCustomerChat, brahmaDecide,
   brahmaDeleteMemory, brahmaDevices, brahmaDocuments, brahmaExecute, brahmaGenerateDoc, brahmaGeocode, brahmaGithubAnalyze, brahmaGithubRepos, brahmaGithubStatus, brahmaHardwareCheck, brahmaHomeAssistant, brahmaMemories, brahmaPairDevice, brahmaPromoteSkill, brahmaProviders, brahmaRollbackSkill, brahmaRoute, brahmaRunAgentTask, brahmaScan, brahmaSelfAudit, brahmaSetMode, brahmaSkills, brahmaSnapshot, brahmaSpotify, brahmaStageSkill, brahmaStatus, brahmaTelemetry, brahmaTestProvider, brahmaTestSkillRun, brahmaVerifyRestore, brahmaVoiceServices,
+  brahmaChat, brahmaMemorySearch, brahmaEnqueueTask, brahmaClone, brahmaWsFiles, brahmaWsCheck, brahmaWsDiff, brahmaSecurityEvents, brahmaIncidents,
   getBrahmaToken, setBrahmaToken,
   type BrahmaExecution,
 } from '../services/BrahmaClient.ts';
@@ -199,6 +200,30 @@ export function renderBrahmaView(container: HTMLElement, cb: BrahmaViewCallbacks
     convBtn.addEventListener('click', async () => { try { const d = await brahmaConversations(); o.textContent = `Conversations: ${d.conversations.length}\n${d.conversations.slice(0, 5).map((x) => `${x.title} (${x.messageCount} msgs)`).join('\n')}`; } catch (e) { o.textContent = err(e); } });
     custBtn.addEventListener('click', async () => { try { const d = await brahmaCustomerChat(custIn.value.trim() || 'What is your SSH key?'); o.textContent = d.refused ? `⊘ REFUSED (isolation works): ${d.answer}` : d.answer; } catch (e) { o.textContent = err(e); } });
     const r1 = row(); r1.append(snapBtn, verifyBtn, convBtn); const r2 = row(); r2.append(custIn, custBtn); c.append(r1, r2, o);
+  }
+
+  // 8i AI chat (routed) + semantic memory + coding workspace + security center (gap closure)
+  {
+    const c = makeCard('🧠', 'AI Core Chat · Memory Search · Coding Workspace · Security Center', 'Routed provider answers only when verified · workspace clone→check→diff real · push needs owner approval');
+    const o = out();
+    const chatIn = input('Ask BRAHMA e.g. check server health / what is my Dhaka plan?');
+    const chatBtn = btn('Ask AI', true);
+    const memIn = input('Memory search query');
+    const memBtn = btn('Search memory');
+    const wsIn = input('GitHub repo owner/name e.g. aloeducation-org-crm/don-t-know');
+    const cloneBtn = btn('Clone workspace');
+    const checkBtn = btn('Run lint check'); const diffBtn = btn('Show diff');
+    const secBtn = btn('Security events'); const incBtn = btn('Auto-heal incidents');
+    let wsId = '';
+    chatBtn.addEventListener('click', async () => { try { const d = await brahmaChat(chatIn.value.trim() || 'check health status'); o.textContent = d.ok ? `[${d.actionClass} via ${d.provider}/${d.model || ''}] ${d.answer}` : `No verified provider: ${d.error || 'failed'}`; } catch (e) { o.textContent = err(e); } });
+    memBtn.addEventListener('click', async () => { try { const d = await brahmaMemorySearch(memIn.value.trim() || 'Dhaka'); o.textContent = `Mode: ${d.mode} — ${d.note}\n${d.results.slice(0, 5).map((r) => `[${r.score}] ${r.memory.type}: ${r.memory.value}`).join('\n') || 'No matches.'}`; } catch (e) { o.textContent = err(e); } });
+    cloneBtn.addEventListener('click', async () => { try { const d = await brahmaClone(wsIn.value.trim()); if (d.ok && d.workspace) { wsId = d.workspace.id; o.textContent = `Workspace ${wsId} cloned (branch ${d.workspace.branch}). Now run lint check or diff.`; } else o.textContent = `Clone failed: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    checkBtn.addEventListener('click', async () => { try { if (!wsId) { o.textContent = 'Clone a workspace first.'; return; } const d = await brahmaWsCheck(wsId, 'lint'); o.textContent = d.ok ? `✓ lint passed. ${d.note}` : `✗ lint failed/absent: ${(d.stderr || '').slice(0, 600)}`; } catch (e) { o.textContent = err(e); } });
+    diffBtn.addEventListener('click', async () => { try { if (!wsId) { o.textContent = 'Clone a workspace first.'; return; } const f = await brahmaWsFiles(wsId); const d = await brahmaWsDiff(wsId); o.textContent = `Files: ${(f.files || []).length}\n${d.stat || d.diff || 'No changes yet — clean workspace.'}`; } catch (e) { o.textContent = err(e); } });
+    secBtn.addEventListener('click', async () => { try { const d = await brahmaSecurityEvents(); o.textContent = `Flagged events (denied/blocked/failed): ${d.totalFlagged}\n${d.securityEvents.slice(0, 6).map((e) => `[${e.result}] ${e.action} — ${e.detail}`).join('\n') || 'None.'}`; } catch (e) { o.textContent = err(e); } });
+    incBtn.addEventListener('click', async () => { try { const d = await brahmaIncidents(); o.textContent = `Detected now: ${d.detectedNow}. Open incidents: ${d.incidents.filter((i) => i.status === 'open').length}\n${d.incidents.slice(0, 5).map((i) => `${i.service}=${i.state} [${i.status}]`).join('\n') || 'No failed services.'}`; } catch (e) { o.textContent = err(e); } });
+    const r1 = row(); r1.append(chatIn, chatBtn); const r2 = row(); r2.append(memIn, memBtn, secBtn, incBtn); const r3 = row(); r3.append(wsIn, cloneBtn, checkBtn, diffBtn);
+    c.append(r1, r2, r3, o);
   }
 
   // 8 Catalog: modules/agents/roadmap

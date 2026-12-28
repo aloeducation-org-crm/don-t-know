@@ -21,6 +21,7 @@ function prune() {
 export function addMemory(input: { type: MemoryType; key: string; value: string; source?: string; ttlDays?: number; verified?: boolean }): { item: BrahmaMemory; deduped: boolean } {
   prune();
   const value = input.value.trim().slice(0, 2000);
+  if (looksLikeSecret(value)) throw new Error('Refused: value looks like a credential. Secrets belong in the vault/env, not memory.');
   const existing = items.find((m) => m.type === input.type && m.value.toLowerCase() === value.toLowerCase());
   if (existing) { existing.updatedAt = new Date().toISOString(); persist(); return { item: existing, deduped: true }; }
   const now = new Date().toISOString();
@@ -47,6 +48,39 @@ export function deleteMemory(id: string): boolean {
 export function memoryContext(type: MemoryType, limit = 8): string {
   return listMemories(type).slice(0, limit).map((m) => `- [${m.key}] ${m.value} (source: ${m.source}${m.verified ? ', verified' : ''})`).join('\n');
 }
+/** Secret guard: credentials must never be stored as ordinary memory. */
+const SECRET_LIKE_RE = /(api[_-]?key|password|secret|token|private.?key|id_rsa)\s*[:=]\s*\S{6,}|(AIza|ghp_|sk-)[A-Za-z0-9\-_]{10,}/i;
+export function looksLikeSecret(value: string): boolean { return SECRET_LIKE_RE.test(value); }
+
+export function updateMemory(id: string, value: string): { ok: boolean; item?: BrahmaMemory; error?: string } {
+  prune();
+  const item = items.find((m) => m.id === id);
+  if (!item) return { ok: false, error: 'Memory not found.' };
+  const v = value.trim().slice(0, 2000);
+  if (!v) return { ok: false, error: 'Value required.' };
+  if (looksLikeSecret(v)) return { ok: false, error: 'Refused: value looks like a credential. Secrets belong in the vault/env, not memory.' };
+  item.value = v; item.key = v.slice(0, 42); item.updatedAt = new Date().toISOString(); persist();
+  return { ok: true, item };
+}
+
+export function exportMemories(): { exportedAt: string; count: number; memories: BrahmaMemory[] } {
+  prune();
+  return { exportedAt: new Date().toISOString(), count: items.length, memories: items };
+}
+
+export function importMemories(incoming: BrahmaMemory[], source = 'import'): { added: number; deduped: number; rejectedSecrets: number } {
+  let added = 0; let deduped = 0; let rejectedSecrets = 0;
+  for (const raw of incoming.slice(0, 500)) {
+    const value = String(raw?.value || '').trim();
+    if (!value) continue;
+    if (looksLikeSecret(value)) { rejectedSecrets++; continue; }
+    const type = (['personal', 'project', 'operational', 'knowledge'].includes(raw.type) ? raw.type : 'personal') as MemoryType;
+    const out = addMemory({ type, key: String(raw.key || ''), value, source, verified: Boolean(raw.verified) });
+    if (out.deduped) deduped++; else added++;
+  }
+  return { added, deduped, rejectedSecrets };
+}
+
 export function memoryStats() {
   prune();
   const byType: Record<string, number> = {};

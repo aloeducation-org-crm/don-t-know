@@ -21,6 +21,8 @@ export interface Device { id: string; platform: 'windows' | 'android' | 'ubuntu-
 export interface ServerReport { deviceId: string; ts: string; telemetry: Record<string, unknown> }
 export interface CustomerSession { id: string; createdAt: string; messages: ConversationMsg[] }
 export interface BackupRecord { id: string; ts: string; kind: 'snapshot' | 'restic'; ok: boolean; file?: string; sha256?: string; detail: string }
+export interface Incident { id: string; ts: string; service: string; state: string; evidence: string; fixProposal: string; status: 'open' | 'awaiting-approval' | 'applied-verified' | 'rolled-back' }
+export interface WorkspaceRecord { id: string; owner: string; repo: string; branch: string; dir: string; createdAt: string; changes: Array<{ ts: string; path: string; action: string }> }
 
 export interface BrahmaStore {
   version: number;
@@ -33,10 +35,12 @@ export interface BrahmaStore {
   backups: BackupRecord[];
   providerUsage: Array<{ ts: string; provider: string; model: string; ok: boolean; ms: number; error?: string }>;
   agentConfigs: Record<string, { model?: string; enabled?: boolean; note?: string }>;
+  incidents: Incident[];
+  workspaces: WorkspaceRecord[];
 }
 
 function empty(): BrahmaStore {
-  return { version: STORE_VERSION, conversations: [], agentTasks: [], devices: [], serverReports: [], customerSessions: [], customerKb: [], backups: [], providerUsage: [], agentConfigs: {} };
+  return { version: STORE_VERSION, conversations: [], agentTasks: [], devices: [], serverReports: [], customerSessions: [], customerKb: [], backups: [], providerUsage: [], agentConfigs: {}, incidents: [], workspaces: [] };
 }
 
 let data: BrahmaStore = empty();
@@ -64,6 +68,8 @@ export function migrate(raw: unknown): BrahmaStore {
     customerKb: Array.isArray(r.customerKb) ? r.customerKb : [],
     backups: Array.isArray(r.backups) ? r.backups : [],
     providerUsage: Array.isArray(r.providerUsage) ? r.providerUsage : [],
+    incidents: Array.isArray(r.incidents) ? r.incidents : [],
+    workspaces: Array.isArray(r.workspaces) ? r.workspaces : [],
     agentConfigs: r.agentConfigs && typeof r.agentConfigs === 'object' ? r.agentConfigs : {},
   };
 }

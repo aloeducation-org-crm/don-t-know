@@ -16,7 +16,37 @@ export const COMPONENTS: Record<string, ComponentSpec> = {
   relay: { id: 'relay', name: '5V Relay Module', voltage: '5V coil, active LOW typical', logicVolts: 5, pins: ['VCC', 'GND', 'IN', 'COM/NO/NC isolated'], notes: 'AC mains only with enclosure, fuse, licensed supervision.', verified: true, source: 'Module manual summary' },
   servo: { id: 'servo', name: 'SG90/MG996R Servo', voltage: '5V (ext. supply for MG996R)', logicVolts: 5, pins: ['PWM signal', '5V', 'GND common'], notes: 'Common ground with MCU.', verified: true, source: 'Datasheet summary' },
   'pir-sensor': { id: 'pir-sensor', name: 'HC-SR501 PIR', voltage: '5V supply, 3.3V out', logicVolts: 3.3, pins: ['VCC 5V', 'OUT 3.3V', 'GND'], notes: '3.3V out — safe on Uno & ESP32.', verified: true, source: 'Datasheet summary' },
+  'raspberry-pi4': { id: 'raspberry-pi4', name: 'Raspberry Pi 4 (SBC)', voltage: '5V USB-C supply (3A recommended), GPIO 3.3V logic', logicVolts: 3.3, pins: ['GPIO 3.3V (40-pin header)', 'I2C GPIO2 SDA/GPIO3 SCL', 'UART GPIO14/15', 'NEVER 5V on GPIO pins'], notes: 'Pi GPIO is 3.3V only — level-shift 5V sensors. Official supply 5V/3A (15W) for Pi 4.', verified: true, source: 'Raspberry Pi documentation summary' },
 };
+
+/** Typical-max current draws (mA). Labeled estimates — verify per-datasheet before safety decisions. */
+export const CURRENT_MA: Record<string, { typicalMaxMa: number; note: string; verified: boolean }> = {
+  dht11: { typicalMaxMa: 2.5, note: 'Measuring ~1.5-2.5 mA', verified: true },
+  'hc-sr04': { typicalMaxMa: 15, note: 'Quiescent/working ~15 mA', verified: true },
+  'oled-ssd1306': { typicalMaxMa: 25, note: 'Depends on pixels lit', verified: false },
+  relay: { typicalMaxMa: 80, note: 'Per channel coil (5V relay ~70-80 mA)', verified: false },
+  servo: { typicalMaxMa: 650, note: 'SG90 stall can exceed 650 mA — MG996R much higher; use external supply', verified: false },
+  'pir-sensor': { typicalMaxMa: 65, note: 'Quiescent ~50-65 uA typical; some clones higher — verify module', verified: false },
+};
+
+export interface PowerCheck { ok: boolean; totalMa: number | null; supplyMa: number | null; headroomMa: number | null; issues: string[]; breakdown: Array<{ id: string; ma: number | null; note: string }> }
+export function powerCheck(boardId: string, sensorIds: string[], supplyMa?: number): PowerCheck {
+  const breakdown = sensorIds.map((id) => {
+    const c = CURRENT_MA[id];
+    return { id, ma: c ? c.typicalMaxMa : null, note: c ? `${c.note}${c.verified ? '' : ' (UNVERIFIED typical — check datasheet)'}` : 'Unknown component — current NOT assumed' };
+  });
+  const unknown = breakdown.filter((b) => b.ma === null);
+  const total = unknown.length ? null : breakdown.reduce((s, b) => s + (b.ma || 0), 0) + (boardId === 'esp32' ? 240 : boardId === 'raspberry-pi4' ? 600 : boardId === 'arduino-uno' ? 45 : 0);
+  const issues: string[] = [];
+  if (unknown.length) issues.push(`Unknown current for: ${unknown.map((u) => u.id).join(', ')} — total cannot be verified. Do not power from board rail until datasheets checked.`);
+  if (supplyMa && total !== null) {
+    if (total > supplyMa) issues.push(`Estimated draw ${total} mA EXCEEDS supply budget ${supplyMa} mA — use a stronger/external supply.`);
+    else issues.push(`Estimated draw ${total} mA within ${supplyMa} mA budget (headroom ${supplyMa - total} mA). Estimates only — measure before trusting.`);
+  }
+  if (sensorIds.includes('relay')) issues.push('Relay coils on MCU 5V rail often brown-out USB-powered boards — separate supply recommended.');
+  if (sensorIds.includes('servo')) issues.push('Servo(s) present: power from external 5V supply with common GND, never from ESP32/Uno 5V pin.');
+  return { ok: total !== null && (!supplyMa || total <= supplyMa), totalMa: total, supplyMa: supplyMa || null, headroomMa: supplyMa && total !== null ? supplyMa - total : null, issues, breakdown };
+}
 
 export type WiringCheck = { ok: boolean; level: 'safe' | 'warning' | 'danger'; issues: string[] };
 
