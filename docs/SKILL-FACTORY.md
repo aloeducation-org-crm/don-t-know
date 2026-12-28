@@ -1,0 +1,3 @@
+# Skill Factory & Crucible
+Lifecycle: stage (scan: eval/exec/os.system/shell=True/rm-rf/pipe-shell/secrets/policy-tamper patterns) → manifest (permissions, network none, CPU/RAM/time limits, sha256, SBOM imports) → test-run (sandboxRunner: temp dir, scrubbed env, 5s timeout kill; Server A: rootless Podman per ubuntu/security/crucible-container.md) → owner promote (hot registry) → rollback to previous promoted version. Blocked skills can never promote. AI may create skills; it may never change policy/approvals/audit/credentials.
+Endpoints: /skills, /skills/stage, /:id/test-run, /:id/promote, /:id/rollback. Legacy Zara forge (/api/skills/forge) preserved for hangar voice; canonical registry = BRAHMA.

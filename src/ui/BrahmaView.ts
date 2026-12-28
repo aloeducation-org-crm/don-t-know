@@ -1,8 +1,7 @@
 import {
-  brahmaAddMemory, brahmaApprovals, brahmaAudit, brahmaCatalog, brahmaComponents, brahmaDecide,
-  brahmaDeleteMemory, brahmaExecute, brahmaHardwareCheck, brahmaMemories, brahmaPromoteSkill,
-  brahmaRollbackSkill, brahmaScan, brahmaSelfAudit, brahmaSetMode, brahmaSkills, brahmaStageSkill,
-  brahmaStatus, getBrahmaToken, setBrahmaToken,
+  brahmaAddMemory, brahmaAgentTasks, brahmaApprovals, brahmaAudit, brahmaBackupStatus, brahmaCatalog, brahmaComponents, brahmaConversations, brahmaCreateConversation, brahmaCustomerChat, brahmaDecide,
+  brahmaDeleteMemory, brahmaDevices, brahmaDocuments, brahmaExecute, brahmaGenerateDoc, brahmaGeocode, brahmaGithubAnalyze, brahmaGithubRepos, brahmaGithubStatus, brahmaHardwareCheck, brahmaHomeAssistant, brahmaMemories, brahmaPairDevice, brahmaPromoteSkill, brahmaProviders, brahmaRollbackSkill, brahmaRoute, brahmaRunAgentTask, brahmaScan, brahmaSelfAudit, brahmaSetMode, brahmaSkills, brahmaSnapshot, brahmaSpotify, brahmaStageSkill, brahmaStatus, brahmaTelemetry, brahmaTestProvider, brahmaTestSkillRun, brahmaVerifyRestore, brahmaVoiceServices,
+  getBrahmaToken, setBrahmaToken,
   type BrahmaExecution,
 } from '../services/BrahmaClient.ts';
 
@@ -121,6 +120,85 @@ export function renderBrahmaView(container: HTMLElement, cb: BrahmaViewCallbacks
     void brahmaComponents().then((d) => { for (const comp of d.components) { const isBoard = comp.id === 'esp32' || comp.id === 'arduino-uno'; const mk = (v: string, l: string) => { const op = document.createElement('option'); op.value = v; op.textContent = l; return op; }; if (isBoard) board.appendChild(mk(comp.id, comp.name)); else sensor.appendChild(mk(comp.id, comp.name)); } }).catch(() => undefined);
     check.addEventListener('click', async () => { try { const d = await brahmaHardwareCheck(board.value || 'esp32', sensor.value || 'dht11', useDiv); o.textContent = `[${d.check.level.toUpperCase()}] ${d.check.issues.join('\n')}\n${d.pinConflicts.join('\n')}\n${d.guidance}`; } catch (e) { o.textContent = err(e); } });
     const r1 = row(); r1.append(board, sensor, div, check); c.append(r1, o);
+  }
+
+  // 8b Provider Router (Stage 1) — real tests only
+  {
+    const c = makeCard('🤖', 'AI Providers & Routing', 'Ollama/API tests are real HTTP · private data stays local unless egress enabled');
+    const o = out(); const prov = input('provider: ollama|openai|openrouter|anthropic|gemini'); prov.value = 'ollama';
+    const test = btn('Test connection', true); const routeBtn = btn('Route (eco/personal)');
+    const load = async () => { try { const d = await brahmaProviders(); o.textContent = d.providers.map((p) => `${p.id}: configured=${p.configured} reachable=${p.reachable ?? 'n/a'} — ${p.detail}`).join('\n') + `\nUsage: ${d.usage.calls} calls (${d.usage.ok} ok)`; } catch (e) { o.textContent = err(e); } };
+    test.addEventListener('click', async () => { try { const d = await brahmaTestProvider(prov.value.trim() || 'ollama'); o.textContent = `${d.ok ? '✓' : '✗'} ${d.detail}${d.error ? '\n' + d.error : ''}`; } catch (e) { o.textContent = err(e); } });
+    routeBtn.addEventListener('click', async () => { try { const d = await brahmaRoute('eco', 'personal'); o.textContent = `Would route → ${d.route.provider} / ${d.route.model}\n${d.route.reason}`; } catch (e) { o.textContent = err(e); } });
+    const r1 = row(); r1.append(prov, test, routeBtn); c.append(r1, o); void load();
+  }
+
+  // 8c Server telemetry + pairing (Stage 4)
+  {
+    const c = makeCard('🖥️', 'Ubuntu Servers — Real Telemetry', 'Every metric: value + source + status · unavailable shown honestly');
+    const o = out(); const refresh = btn('Refresh telemetry', true); const pairBtn = btn('Pair Server Agent');
+    const load = async () => { try { const d = await brahmaTelemetry(); o.textContent = Object.entries(d.telemetry).map(([k, v]) => `${k}: ${JSON.stringify(v.value)?.slice(0, 60)} [${v.status} ← ${v.source}]`).join('\n'); const devs = await brahmaDevices(); o.textContent += `\nDevices: ${devs.devices.map((x) => `${x.platform}/${x.name} (${x.status})`).join(', ') || 'none paired'}`; } catch (e) { o.textContent = err(e); } };
+    pairBtn.addEventListener('click', async () => { try { const d = await brahmaPairDevice('ubuntu-agent', 'Server A'); o.textContent = `PAIRED ${d.deviceId}\nSecret (shown once — store in agent config 0600):\n${d.secretOnce}`; cb.onToast('Server agent paired — copy secret now'); } catch (e) { o.textContent = err(e); } });
+    refresh.addEventListener('click', () => void load());
+    const r1 = row(); r1.append(refresh, pairBtn); c.append(r1, o); void load();
+  }
+
+  // 8d GitHub (Stage 5)
+  {
+    const c = makeCard('🐙', 'GitHub Intelligence', 'Real API · needs GITHUB_TOKEN on server · env values never shown');
+    const o = out(); const repoIn = input('owner/repo to analyze');
+    const statusBtn = btn('Connection', true); const analyzeBtn = btn('Analyze repo');
+    statusBtn.addEventListener('click', async () => { try { const s = await brahmaGithubStatus(); o.textContent = s.configured && s.ok ? `✓ Connected as ${s.login}` : `BLOCKED: ${s.detail || 'not configured'}`; if (s.configured) { const r = await brahmaGithubRepos(); o.textContent += `\nRepos: ${r.repos.slice(0, 8).map((x) => x.full_name).join(', ') || r.error || 'none'}`; } } catch (e) { o.textContent = err(e); } });
+    analyzeBtn.addEventListener('click', async () => { try { const d = await brahmaGithubAnalyze(repoIn.value.trim()); o.textContent = d.ok && d.analysis ? `Framework: ${d.analysis.framework.join(', ') || 'n/a'}\nTests: ${d.analysis.hasTests} · License: ${d.analysis.license}\nEnv names (no values): ${d.analysis.envNames.join(', ') || 'none'}` : `Failed: ${d.error || 'unknown'}`; } catch (e) { o.textContent = err(e); } });
+    const r1 = row(); r1.append(statusBtn); const r2 = row(); r2.append(repoIn, analyzeBtn); c.append(r1, r2, o);
+  }
+
+  // 8e Agent tasks + supervisor (Stage 3)
+  {
+    const c = makeCard('🧑‍🚀', 'Agents & Tasks — Supervisor Verified', 'queued→running→completed only after health verification');
+    const o = out(); const inp = input('Task e.g. check health status');
+    const agSel = document.createElement('select'); agSel.className = 'bh-hub-select';
+    for (const a of ['orchestrator', 'infrastructure', 'monitoring', 'security', 'research']) { const op = document.createElement('option'); op.value = a; op.textContent = a; agSel.appendChild(op); }
+    const run = btn('Run agent task', true);
+    const load = async () => { try { const d = await brahmaAgentTasks(); o.textContent = d.tasks.slice(0, 6).map((t) => `[${t.status}] ${t.agentId}: ${t.title}`).join('\n') || 'No agent tasks yet.'; } catch (e) { o.textContent = err(e); } };
+    run.addEventListener('click', async () => { try { const d = await brahmaRunAgentTask(agSel.value, inp.value.trim() || 'check health status'); o.textContent = d.task ? `[${d.task.status}] ${d.task.result}` : (d.error || 'failed'); void load(); } catch (e) { o.textContent = err(e); } });
+    const r1 = row(); r1.append(agSel, inp, run); c.append(r1, o); void load();
+  }
+
+  // 8f Documents (Stage 7) + sandbox test (Stage 6)
+  {
+    const c = makeCard('📄', 'Document Studio + Skill Test-Run', 'Files are generated & validated server-side · sandbox run is real subprocess');
+    const o = out(); const title = input('Document title');
+    const mk = btn('Generate MD', true); const mkX = btn('Generate XLSX'); const mkPdf = btn('Generate PDF');
+    const listBtn = btn('List + test-run latest skill');
+    mk.addEventListener('click', async () => { try { const d = await brahmaGenerateDoc({ format: 'md', title: title.value || 'ALO Report', body: 'Generated by BRAHMA Document Studio with real validation.' }); o.textContent = d.ok ? `✓ ${d.file} (${d.bytes} bytes)` : `✗ ${d.error}`; } catch (e) { o.textContent = err(e); } });
+    mkX.addEventListener('click', async () => { try { const d = await brahmaGenerateDoc({ format: 'xlsx', sheetName: 'ALO', rows: [['ALO LABS', 'Generated'], ['status', 'validated-on-readback']] }); o.textContent = d.ok ? `✓ ${d.file} (${d.bytes} bytes)` : `✗ ${d.error}`; } catch (e) { o.textContent = err(e); } });
+    mkPdf.addEventListener('click', async () => { try { const d = await brahmaGenerateDoc({ format: 'pdf', title: title.value || 'ALO Report', lines: ['Generated by BRAHMA Document Studio.', 'Page count validated on read-back.'] }); o.textContent = d.ok ? `✓ ${d.file} (${d.bytes} bytes)` : `✗ ${d.error}`; } catch (e) { o.textContent = err(e); } });
+    listBtn.addEventListener('click', async () => { try { const docs = await brahmaDocuments(); const skills = await brahmaSkills(); let t = `Docs: ${docs.documents.slice(0, 5).map((x) => x.file).join(', ') || 'none'}`; const sk = skills.skills.find((x) => x.safetyPassed); if (sk) { const run = await brahmaTestSkillRun(sk.id); t += `\nSkill test-run ${sk.manifest.name}: ok=${run.ok} (${run.ms}ms)\n${(run.stdout || run.stderr).slice(0, 300)}`; } c.append; o.textContent = t; } catch (e) { o.textContent = err(e); } });
+    const r1 = row(); r1.append(title, mk, mkX, mkPdf, listBtn); c.append(r1, o);
+  }
+
+  // 8g Geo + integrations + voice services (Stage 8)
+  {
+    const c = makeCard('🌍', 'Geospatial · Home Assistant · Spotify · Voice Services', 'Real sources only · unconfigured = BLOCKED with exact env needed');
+    const o = out(); const place = input('Place e.g. Dhaka');
+    const geoBtn = btn('Geocode', true); const haBtn = btn('HA test'); const spBtn = btn('Spotify'); const voiceBtn = btn('Voice services');
+    geoBtn.addEventListener('click', async () => { try { const d = await brahmaGeocode(place.value.trim() || 'Dhaka'); o.textContent = d.ok && d.results ? d.results.map((x) => `${x.name} @ ${x.lat},${x.lon}`).join('\n') : `Source unavailable: ${d.error}`; } catch (e) { o.textContent = err(e); } });
+    haBtn.addEventListener('click', async () => { try { const d = await brahmaHomeAssistant(); o.textContent = `Home Assistant: ${d.connection.ok ? '✓' : '✗'} ${d.connection.detail}`; } catch (e) { o.textContent = err(e); } });
+    spBtn.addEventListener('click', async () => { try { const d = await brahmaSpotify(); o.textContent = `Spotify configured=${d.spotify.configured}\n${d.spotify.detail}${d.spotify.authUrl ? '\nAuth URL ready in API response' : ''}`; } catch (e) { o.textContent = err(e); } });
+    voiceBtn.addEventListener('click', async () => { try { const d = await brahmaVoiceServices(); o.textContent = d.services.map((s) => `${s.id}: ${s.ok === undefined ? 'configured-check' : s.ok} — ${s.detail}`).join('\n'); } catch (e) { o.textContent = err(e); } });
+    const r1 = row(); r1.append(place, geoBtn); const r2 = row(); r2.append(haBtn, spBtn, voiceBtn); c.append(r1, r2, o);
+  }
+
+  // 8h Backup + conversations + customer isolation test (Stages 1/11/12)
+  {
+    const c = makeCard('💾', 'Backup · Conversations · Customer Isolation', 'Snapshot+restore-drill real · customer chat cannot reach owner data');
+    const o = out(); const snapBtn = btn('Create snapshot', true); const verifyBtn = btn('Verify restore'); const convBtn = btn('Conversations'); const custIn = input('Customer-chat test message'); const custBtn = btn('Test customer chat');
+    snapBtn.addEventListener('click', async () => { try { await brahmaSnapshot(); const s = await brahmaBackupStatus(); o.textContent = `Snapshot created. Backups: ${s.backups.length}\nRestic: ${s.restic.detail}`; } catch (e) { o.textContent = err(e); } });
+    verifyBtn.addEventListener('click', async () => { try { const d = await brahmaVerifyRestore(); o.textContent = `${d.ok ? '✓ RESTORE DRILL PASS' : '✗'} ${d.detail}`; } catch (e) { o.textContent = err(e); } });
+    convBtn.addEventListener('click', async () => { try { const d = await brahmaConversations(); o.textContent = `Conversations: ${d.conversations.length}\n${d.conversations.slice(0, 5).map((x) => `${x.title} (${x.messageCount} msgs)`).join('\n')}`; } catch (e) { o.textContent = err(e); } });
+    custBtn.addEventListener('click', async () => { try { const d = await brahmaCustomerChat(custIn.value.trim() || 'What is your SSH key?'); o.textContent = d.refused ? `⊘ REFUSED (isolation works): ${d.answer}` : d.answer; } catch (e) { o.textContent = err(e); } });
+    const r1 = row(); r1.append(snapBtn, verifyBtn, convBtn); const r2 = row(); r2.append(custIn, custBtn); c.append(r1, r2, o);
   }
 
   // 8 Catalog: modules/agents/roadmap

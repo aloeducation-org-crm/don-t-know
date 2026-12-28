@@ -1,0 +1,2 @@
+# Windows Companion
+Server-side protocol LIVE: pair (platform=windows) → HMAC heartbeat → revoke; device registry in store. App itself: BLOCKED — requires Windows dev machine + SDK (Visual Studio/.NET or Tauri/Electron) and a physical Windows device for testing. Build spec for owner/builder: tray agent, secure pairing QR/code, least-privilege permission toggles (sysinfo, app status, volume, window info), signed updates, NO remote shell/remote desktop by default. Do not claim control without installed companion.

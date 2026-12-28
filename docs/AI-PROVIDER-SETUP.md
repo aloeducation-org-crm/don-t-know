@@ -1,0 +1,4 @@
+# AI Provider Setup
+Adapters (providers.ts): Ollama (local HTTP), OpenAI-compatible (OpenAI/OpenRouter/custom base), Anthropic Messages, Gemini (existing server.ts path). Test: BRAHMA card → Test connection, or POST /providers/test. "Configured" = env present; "reachable" = real HTTP success — never conflated.
+Env: OPENAI_API_KEY, OPENROUTER_API_KEY|ALO_OPENAI_COMPAT_BASE+KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, OLLAMA_URL.
+Privacy: data classes public/personal/project/operational/secret. Secret never egresses; personal+ local-only unless ALO_ALLOW_CLOUD_EGRESS=1 (owner decision, audited in usage log). Routing by mode (eco local-first / standard local-first+cloud fallback / intensive strongest permitted) — see POST /providers/route. Usage recorded in store.providerUsage (no prompt content stored).

@@ -1,0 +1,2 @@
+# Auto-Heal Operations
+Detect (telemetry/services/health) → evidence (logs/health snapshot) → diagnosis (existing /api/selfheal/diagnose + BRAHMA execute) → proposed fix staged → isolated test → owner approval (matrix: restart=policy, deploy=approval) → apply → verify health → rollback on failure. Never auto-modify SSH/firewall/auth/DB schema/critical security settings. BRAHMA orchestrator records timed steps + audit for every stage; agent tasks surface waiting-approval state. Production apply paths remain owner-gated by design (no auto-deploy).

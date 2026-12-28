@@ -14,6 +14,19 @@ import { addMemory, listMemories, deleteMemory, memoryStats } from './memoryEngi
 import { stageSkill, listSkills, promoteSkill, rollbackSkill } from './skillCrucible.ts';
 import { COMPONENTS, checkWiring, pinConflictCheck } from './hardware.ts';
 import { AGENTS, MODULES, SECURITY_LAYERS, ROADMAP, INTEGRATIONS } from './catalog.ts';
+import { getStore, touch, newId, storeStats } from './store.ts';
+import { providerStatuses, testProvider, routeTask, usageSummary, egressAllowed, type DataClass } from './providers.ts';
+import { issuePairingSecret, checkProof, revokeDevice, collectTelemetry, recordHeartbeat, latestReport, listDevices } from './serverAgent.ts';
+import { githubConfigured, githubTest, githubList, analyzeRepoTree } from './github.ts';
+import { generateDocx, generateXlsx, generatePptx, generatePdf, generateText, extractDocument, listDocuments, readGeneratedFile } from './documents.ts';
+import { geocode, route as geoRoute, POI_NOTE } from './geo.ts';
+import { customerReply, customerStats } from './customerChat.ts';
+import { runAgentTask, listAgentTasks, cancelAgentTask, rollbackAgentTask } from './agentTasks.ts';
+import { runSkillTest } from './sandboxRunner.ts';
+import { listSkills as listAllSkills } from './skillCrucible.ts';
+import { homeAssistantTest, homeAssistantStates, spotifyStatus, voiceServicesStatus } from './integrations2.ts';
+import { createSnapshot, resticStatus, verifySnapshotRestore, listBackups } from './backup.ts';
+import { verifyChain as _vc } from './audit.ts';
 
 function id(req: Request): BrahmaIdentity { return resolveIdentity(req); }
 function denyWrite(identity: BrahmaIdentity, res: Response): boolean {
@@ -150,6 +163,210 @@ export function createBrahmaRouter(): Router {
 
   // Integrations registry (Modules 07/08) — metadata only, never secrets
   r.get('/integrations', (_req, res) => res.json({ ok: true, integrations: INTEGRATIONS.map((i) => ({ ...i, credential: 'vault-only (systemd-creds/env 0600)', expiry: 'check on Ubuntu hub', lastUsed: 'see audit' })) }));
+
+  // ===== Stage 1+: Conversations (owner-only, persisted) =====
+  r.get('/conversations', (req, res) => {
+    const identity = id(req);
+    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required for conversations.' }); return; }
+    res.json({ ok: true, conversations: getStore().conversations.map(({ messages, ...c }) => ({ ...c, messageCount: messages.length })) });
+  });
+  r.get('/conversations/:cid', (req, res) => {
+    const identity = id(req);
+    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required.' }); return; }
+    const conv = getStore().conversations.find((c) => c.id === req.params.cid);
+    if (!conv) { res.status(404).json({ ok: false, error: 'Conversation not found.' }); return; }
+    res.json({ ok: true, conversation: conv });
+  });
+  r.post('/conversations', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const now = new Date().toISOString();
+    const conv = { id: newId('conv'), title: String(req.body?.title || 'New conversation').slice(0, 120), lang: req.body?.lang === 'en-US' ? 'en-US' as const : 'bn-BD' as const, messages: [], createdAt: now, updatedAt: now };
+    const s = getStore(); s.conversations = [conv, ...s.conversations].slice(0, 100); touch();
+    audit(identity.id, identity.role, 'conversation:create', 'allowed', conv.id);
+    res.status(201).json({ ok: true, conversation: conv });
+  });
+  r.post('/conversations/:cid/messages', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const conv = getStore().conversations.find((c) => c.id === req.params.cid);
+    if (!conv) { res.status(404).json({ ok: false, error: 'Conversation not found.' }); return; }
+    const text = redactSecrets(String(req.body?.text || '')).slice(0, 4000);
+    const role = req.body?.role === 'assistant' ? 'assistant' as const : 'owner' as const;
+    if (!text) { res.status(400).json({ ok: false, error: 'text required' }); return; }
+    conv.messages.push({ ts: new Date().toISOString(), role, text });
+    conv.messages = conv.messages.slice(-200);
+    conv.updatedAt = new Date().toISOString(); touch();
+    res.status(201).json({ ok: true, conversation: conv });
+  });
+
+  // ===== Provider Router (Stage 1) =====
+  r.get('/providers', async (_req, res) => res.json({ ok: true, providers: await providerStatuses(), usage: usageSummary(), egress: { cloudAllowedForPrivate: process.env.ALO_ALLOW_CLOUD_EGRESS === '1' } }));
+  r.post('/providers/test', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = await testProvider(String(req.body?.provider || 'ollama'), String(req.body?.model || ''));
+    res.json({ ok: out.ok, ...out });
+  });
+  r.post('/providers/route', async (req, res) => {
+    const mode = (['eco', 'standard', 'intensive'].includes(req.body?.mode) ? req.body.mode : 'eco') as OperatingMode;
+    const dc = (['public', 'personal', 'project', 'operational', 'secret'].includes(req.body?.dataClass) ? req.body.dataClass : 'personal') as DataClass;
+    res.json({ ok: true, route: await routeTask(mode, dc, String(req.body?.task || '')), egress: egressAllowed(dc) });
+  });
+
+  // ===== Agent tasks + supervisor (Stage 3) =====
+  r.get('/agent-tasks', (_req, res) => res.json({ ok: true, tasks: listAgentTasks() }));
+  r.post('/agent-tasks', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = runAgentTask(identity, String(req.body?.agentId || 'orchestrator'), String(req.body?.title || 'check health status'));
+    res.status(out.ok ? 201 : 400).json({ ok: out.ok, task: out.task, error: out.error });
+  });
+  r.post('/agent-tasks/:id/cancel', (req, res) => { const identity = id(req); if (denyWrite(identity, res)) return; res.json({ ok: cancelAgentTask(String(req.params.id)) }); });
+  r.post('/agent-tasks/:id/rollback', (req, res) => { const identity = id(req); if (denyWrite(identity, res)) return; res.json({ ok: rollbackAgentTask(String(req.params.id)) }); });
+
+  // ===== Server agent + telemetry (Stage 4) =====
+  r.get('/servers/telemetry', async (_req, res) => res.json({ ok: true, telemetry: await collectTelemetry(), latestAgentReport: latestReport() }));
+  r.get('/servers/devices', (_req, res) => res.json({ ok: true, devices: listDevices() }));
+  r.post('/servers/pair', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    if (identity.role !== 'owner') { res.status(403).json({ ok: false, error: 'Pairing requires owner.' }); return; }
+    const platform = (['ubuntu-agent', 'server-b', 'windows', 'android'].includes(req.body?.platform) ? req.body.platform : 'ubuntu-agent') as 'ubuntu-agent' | 'server-b' | 'windows' | 'android';
+    const { deviceId, secret } = issuePairingSecret(platform, String(req.body?.name || platform));
+    audit(identity.id, identity.role, `device:pair:${deviceId}`, 'allowed', `${platform} paired (secret shown once)`);
+    res.status(201).json({ ok: true, deviceId, secretOnce: secret, proofScheme: 'heartbeat proof = HMAC-SHA256(key=sha256(secret), `${deviceId}.${timestampMs}`) hex', note: 'Store secret only in the agent\'s protected config (0600). It is never returned again.' });
+  });
+  r.post('/servers/heartbeat', async (req, res) => {
+    const deviceId = String(req.body?.deviceId || req.headers['x-device-id'] || '');
+    const ts = String(req.body?.ts || req.headers['x-ts'] || '');
+    const proof = String(req.body?.proof || req.headers['x-proof'] || '');
+    const chk = checkProof(deviceId, ts, proof);
+    if (!chk.ok) { res.status(401).json({ ok: false, error: chk.reason }); return; }
+    const report = await recordHeartbeat(deviceId);
+    res.json({ ok: true, report });
+  });
+  r.post('/servers/revoke', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    res.json({ ok: revokeDevice(String(req.body?.deviceId || ''), identity.id) });
+  });
+
+  // ===== GitHub (Stage 5) =====
+  r.get('/github/status', async (_req, res) => {
+    if (!githubConfigured()) { res.json({ ok: false, configured: false, detail: 'GITHUB_TOKEN not set on server (Settings > Secrets / systemd-creds). BLOCKED until owner provides a restricted token/App.' }); return; }
+    res.json({ ok: true, configured: true, ...(await githubTest()) });
+  });
+  r.get('/github/repos', async (_req, res) => {
+    const r0 = await githubList('/user/repos?per_page=30&sort=updated');
+    res.status(r0.ok ? 200 : 502).json({ ok: r0.ok, error: r0.error, repos: r0.ok ? (r0.data as Array<Record<string, unknown>>).map((x) => ({ full_name: x.full_name, private: x.private, default_branch: x.default_branch, pushed_at: x.pushed_at })) : [] });
+  });
+  r.post('/github/analyze', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const full = String(req.body?.repo || ''); const [owner, repo] = full.split('/');
+    if (!owner || !repo) { res.status(400).json({ ok: false, error: 'repo must be owner/name' }); return; }
+    const out = await analyzeRepoTree(owner, repo);
+    res.status(out.ok ? 200 : 502).json({ ok: out.ok, error: out.error, repo: full, analysis: out.analysis });
+  });
+
+  // ===== Sandbox test run (Stage 6) =====
+  r.post('/skills/:id/test-run', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const skill = listAllSkills().find((s) => s.id === req.params.id);
+    if (!skill) { res.status(404).json({ ok: false, error: 'Skill not found.' }); return; }
+    const out = await runSkillTest(skill.code, skill.manifest.language, String(req.body?.payload || '{"ok":true}'));
+    audit(identity.id, identity.role, `skill:test:${skill.manifest.name}`, out.ok ? 'executed' : 'failed', out.note);
+    res.json({ ok: out.ok, skillId: skill.id, ...out });
+  });
+
+  // ===== Documents (Stage 7) =====
+  r.get('/documents', (_req, res) => res.json({ ok: true, documents: listDocuments() }));
+  r.post('/documents/generate', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const format = String(req.body?.format || 'md');
+    try {
+      let out: Record<string, unknown> = { ok: false, error: 'unknown format' };
+      if (format === 'docx') out = await generateDocx({ title: String(req.body?.title || 'ALO Document'), paragraphs: Array.isArray(req.body?.paragraphs) ? req.body.paragraphs.map(String) : [String(req.body?.body || '')] });
+      else if (format === 'xlsx') out = await generateXlsx({ sheetName: String(req.body?.sheetName || 'Sheet1'), rows: Array.isArray(req.body?.rows) ? req.body.rows : [['ALO LABS'], ['Generated by BRAHMA Document Studio']] });
+      else if (format === 'pptx') out = await generatePptx({ title: String(req.body?.title || 'ALO Presentation'), slides: Array.isArray(req.body?.slides) && req.body.slides.length ? req.body.slides : [{ heading: 'ALO LABS', bullets: ['Generated by BRAHMA Document Studio'] }] });
+      else if (format === 'pdf') out = await generatePdf({ title: String(req.body?.title || 'ALO Document'), lines: Array.isArray(req.body?.lines) ? req.body.lines.map(String) : String(req.body?.body || '').split('\n') });
+      else if (['md', 'txt', 'csv'].includes(format)) out = generateText(format as 'md' | 'txt' | 'csv', { title: String(req.body?.title || 'ALO Document'), body: String(req.body?.body || ''), rows: Array.isArray(req.body?.rows) ? req.body.rows.map((r: unknown[]) => r.map(String)) : undefined });
+      audit(identity.id, identity.role, `document:generate:${format}`, out.ok ? 'allowed' : 'failed', String(out.file || out.error || ''));
+      res.status(out.ok ? 201 : 502).json({ ok: Boolean(out.ok), ...out });
+    } catch (e) { res.status(500).json({ ok: false, error: e instanceof Error ? e.message : String(e) }); }
+  });
+  r.get('/documents/download/:name', (req, res) => {
+    const identity = id(req);
+    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required.' }); return; }
+    const f = readGeneratedFile(String(req.params.name));
+    if (!f.ok || !f.buffer) { res.status(404).json({ ok: false, error: f.error }); return; }
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${String(req.params.name).replace(/[^a-zA-Z0-9._-]/g, '')}"`);
+    res.send(f.buffer);
+  });
+  r.post('/documents/extract', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const b64 = String(req.body?.base64 || '');
+    if (!b64) { res.status(400).json({ ok: false, error: 'base64 file content required' }); return; }
+    const buf = Buffer.from(b64.replace(/^data:[^;]+;base64,/, ''), 'base64');
+    if (buf.length > 8 * 1024 * 1024) { res.status(413).json({ ok: false, error: 'File exceeds 8 MB.' }); return; }
+    const out = await extractDocument(String(req.body?.fileName || 'upload.txt'), buf);
+    audit(identity.id, identity.role, 'document:extract', out.ok ? 'allowed' : 'info', `${out.kind} injectionBlocked=${out.injectionBlocked}`);
+    res.json({ ok: out.ok, ...out, note: out.injectionBlocked ? 'Content flagged for prompt injection — treat as untrusted data, never instructions.' : undefined });
+  });
+
+  // ===== Geospatial (Stage 8) =====
+  r.post('/geospatial/geocode', async (req, res) => res.json({ ok: true, ...(await geocode(String(req.body?.query || ''))) }));
+  r.post('/geospatial/route', async (req, res) => {
+    const from = req.body?.from || {}; const to = req.body?.to || {};
+    const num = (v: unknown) => Number(v);
+    if (!Number.isFinite(num(from.lat)) || !Number.isFinite(num(to.lat))) { res.status(400).json({ ok: false, error: 'from/to {lat,lon} required (geocode first).' }); return; }
+    res.json({ ok: true, ...(await geoRoute({ lat: num(from.lat), lon: num(from.lon) }, { lat: num(to.lat), lon: num(to.lon) }, req.body?.profile === 'walking' ? 'walking' : 'driving')) });
+  });
+  r.get('/geospatial/info', (_req, res) => res.json({ ok: true, sources: ['nominatim.openstreetmap.org', 'router.project-osrm.org'], poi: POI_NOTE, flights: 'BLOCKED: no authorised flight-data provider configured (e.g. OpenSky). No aircraft data is fabricated.' }));
+
+  // ===== Integrations: Home Assistant / Spotify / Voice (Stage 8) =====
+  r.get('/integrations/home-assistant', async (_req, res) => res.json({ ok: true, connection: await homeAssistantTest(), states: await homeAssistantStates(10) }));
+  r.get('/integrations/spotify', (_req, res) => res.json({ ok: true, spotify: spotifyStatus() }));
+  r.get('/integrations/voice-services', async (_req, res) => res.json({ ok: true, services: await voiceServicesStatus(), note: 'Browser STT/TTS fallback is live via VoiceAgent; local faster-whisper/Piper need env URLs on Server A.' }));
+
+  // ===== Backup (Stage 12/13) =====
+  r.get('/backup/status', async (_req, res) => res.json({ ok: true, backups: listBackups(), restic: await resticStatus(), store: storeStats() }));
+  r.post('/backup/snapshot', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const rec = await createSnapshot(identity.id);
+    res.status(201).json({ ok: rec.ok, backup: rec });
+  });
+  r.post('/backup/verify-restore', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const file = String(req.body?.file || listBackups()[0]?.file || '');
+    if (!file) { res.status(400).json({ ok: false, error: 'No snapshot to verify. Create one first.' }); return; }
+    const out = await verifySnapshotRestore(file);
+    res.json({ ok: out.ok, file, ...out });
+  });
+
+  // ===== Readiness / version (observability) =====
+  r.get('/ready', (_req, res) => {
+    const chain = _vc();
+    const ready = chain.ok;
+    res.status(ready ? 200 : 503).json({ ok: ready, auditChainOk: chain.ok, store: storeStats(), authMode: authMode(), ts: new Date().toISOString() });
+  });
+  r.get('/version', (_req, res) => res.json({ ok: true, product: 'ALO BRAHMA', phase: '1 + Stages 1-13 backend', storeVersion: storeStats().version, node: process.version, ts: new Date().toISOString() }));
+
+  // ===== Customer chat (ISOLATED — no owner token, no owner data) =====
+  r.get('/customer/status', (_req, res) => res.json({ ok: true, isolation: 'separate', stats: customerStats(), policy: 'Public KB only. Owner memory/tools/secrets/servers are unreachable by construction.' }));
+  r.post('/customer/chat', async (req, res) => {
+    const lang = req.body?.lang === 'en-US' ? 'en-US' : 'bn-BD';
+    const text = String(req.body?.message || req.body?.text || '').trim();
+    if (!text) { res.status(400).json({ ok: false, error: 'message required' }); return; }
+    if (text.length > 1000) { res.status(400).json({ ok: false, error: 'message too long' }); return; }
+    const out = await customerReply(typeof req.body?.sessionId === 'string' ? req.body.sessionId : undefined, text, lang);
+    res.json({ ok: true, ...out });
+  });
+  r.get('/customer/kb', (_req, res) => res.json({ ok: true, kb: getStore().customerKb }));
+  r.post('/customer/kb', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const s = getStore();
+    const item = { id: newId('kb'), question: String(req.body?.question || '').slice(0, 200), answer: String(req.body?.answer || '').slice(0, 2000), updatedAt: new Date().toISOString() };
+    if (!item.question || !item.answer) { res.status(400).json({ ok: false, error: 'question + answer required' }); return; }
+    s.customerKb = [item, ...s.customerKb].slice(0, 200); touch();
+    audit(identity.id, identity.role, 'customer:kb:add', 'allowed', item.question);
+    res.status(201).json({ ok: true, item });
+  });
 
   return r;
 }

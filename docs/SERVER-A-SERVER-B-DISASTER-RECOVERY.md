@@ -1,0 +1,3 @@
+# Server A / Server B & Disaster Recovery
+A = primary (existing live projects; do not disrupt). B = standby/worker (Core 2 Duo: no heavy LLM/multi-browser). Stage 1: A telemetry+heartbeat LIVE protocol. Stage 2: B pairing supported (platform=server-b) after fresh owner audit — not assumed ready.
+Failover: NOT enabled automatically. Required before any claim: replicated DB consistency, state replication test, routing/DNS plan, split-brain prevention (single-writer), controlled takeover drill, rollback. Until then: B failure does not affect A; A failure → manual owner-led recovery from Restic/snapshot + documented runbook. ABAC blocks manual destructive actions from B identity.

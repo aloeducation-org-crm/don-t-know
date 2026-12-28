@@ -1,0 +1,4 @@
+# Security Test Report (2026-12-28, sandbox)
+Suites: tests/brahma-security.test.ts (21) + tests/brahma-integration.test.ts (16) — all PASS (see FINAL-ACCEPTANCE-REPORT for outputs).
+Covered: unauthorized write 401, guest approve 403, capability token scope/tamper/expiry logic, prompt injection (command+document), secret redaction, audit hash-chain verify, crucible block (os.system/rm -rf/policy-tamper), sandbox no-exec on blocked code, ESP32 5V danger regression, customer→owner extraction x5 refused, forged heartbeat 401, HMAC replay (stale ts) rejected, agent deploy denied, egress secret-block, doc download guest 401.
+Residual risks: JSON store concurrency (single-writer Node assumption — move to PG for multi-process), sandbox test-runner lacks network namespace locally (Podman on Server A closes this), token auth is bearer-only until passkey/reverse-proxy MFA on Ubuntu, geo/github egress depends on host network.
