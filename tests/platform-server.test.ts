@@ -154,6 +154,14 @@ async function main() {
     const lvl = (selfApprove.json.approval as { level?: string } | undefined)?.level;
     check('approvals: client cannot downgrade the level (server policy wins)', selfApprove.status === 201 && lvl !== 'auto', `level=${lvl}`);
 
+    // dryRun is a side-effect-free preview: it must not consume the /execute rate budget (120/min).
+    let dryStatuses: number[] = [];
+    for (let i = 0; i < 130; i++) {
+      const dr = await http(B, 'POST', '/api/brahma/execute', { token: OWNER, body: { command: 'check cpu ram', dryRun: true } });
+      dryStatuses.push(dr.status);
+    }
+    check('dryRun: 130 owner previews never hit the execution rate limit', dryStatuses.every((s) => s === 200), `non200=${dryStatuses.filter((s) => s !== 200).length}`);
+
     // Denials are audit-logged (security-relevant denial logging).
     const denied = readAudit().filter((e) => e.result === 'denied');
     check('denial logging: denied requests are written to the audit ledger', denied.length >= protectedRoutes.length, `denied=${denied.length}`);

@@ -5,7 +5,7 @@ happen before it can be removed. Rule from the directive: **do not delete a lega
 while it still has callers.** Deletion is a later, owner-approved step after callers are migrated.
 
 Generated from the import graph of `server/`, `server.ts`, `src/` and `tests/` (grep of
-`import ... from`), on commit `fd4b56b` plus the working changes in this pass.
+`import ... from`), on commit `859abba` plus the working changes in this pass.
 
 ## 1. Authoritative modules (keep)
 
@@ -14,6 +14,7 @@ Generated from the import graph of `server/`, `server.ts`, `src/` and `tests/` (
 | `server/brahma/securityGateway.ts` | identity, capability tokens (durable), injection scan, redaction, rate limit, `resolveTokenSecret` | `server.ts`, `server/apiError.ts`, `server/zaraCapabilities.ts`, `server/brahmaSecurityGateway.ts` (uses `resolveTokenSecret`), `server/brahma/approvals.ts`, `chatCore.ts`, `codingWorkspace.ts`, `customerChat.ts`, `documents.ts`, `evolution.ts`, `hostExecutor.ts`, `index.ts`, `knowledge.ts`, `memoryEngine.ts`, `orchestrator.ts`, `rag.ts`, `router.ts`, `tests/helpers/tokenProbe.ts` |
 | `server/brahma/approvals.ts` | approval lifecycle, payload-hash binding, execution gate | `router.ts`, `evolution.ts`, `orchestrator.ts`, `index.ts` |
 | `server/brahma/durableState.ts` | fail-closed JSON store with atomic mutate | `approvals.ts`, `securityGateway.ts` (via `paths.ts` for state paths) |
+| `server/brahma/store.ts` | main JSON store (`brahma-store.json`): fail-closed load, quarantine on corruption, atomic save | `agentTasks.ts`, `backup.ts`, `chatCore.ts`, `codingWorkspace.ts`, `customerChat.ts`, `documents.ts`, `evolution.ts`, `knowledge.ts`, `ocr.ts`, `providers.ts`, `rag.ts`, `router.ts`, `serverAgent.ts`, `spotifyOAuth.ts` |
 | `server/brahma/policy.ts` | command matrix (pure classification) | `orchestrator.ts`, `router.ts`, `evolution.ts`, `index.ts` |
 | `server/brahma/paths.ts` | state paths, atomic writes, quarantine, copy-only migration | `server.ts`, `server/zaraCapabilities.ts`, `server/brahma/approvals.ts`, `audit.ts`, `durableState.ts`, `memoryEngine.ts`, `securityGateway.ts`, `skillCrucible.ts`, `store.ts`, `server/brahmaCore.ts`, `server/brahmaSecurityGateway.ts`, `tests/platform-persistence.test.ts` |
 | `server/brahma/audit.ts` | hash-chained audit ledger | most server modules |

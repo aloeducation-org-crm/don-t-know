@@ -66,6 +66,19 @@ async function main() {
   const run2 = authorizeApprovedExecution(token, action, { service: 'brahma-testsvc' });
   check('execute: replay of the same token refused', run2.ok === false);
 
+  // ---- unbound (legacy) tokens: the execution gate must never accept them ----
+  const { issueCapabilityToken, verifyCapabilityToken } = await import('../server/brahma/securityGateway.ts');
+  const unboundAction = 'restart service brahma-testsvc';
+  const unboundPayload = { service: 'brahma-testsvc' };
+  const unbound = issueCapabilityToken(unboundAction, 'apr-unbound', 300); // no payloadHash => unbound
+  const unboundRun = authorizeApprovedExecution(unbound, unboundAction, unboundPayload);
+  check('unbound: execution gate refuses a token with no payload binding', unboundRun.ok === false, unboundRun.reason);
+  const bound = issueCapabilityToken(unboundAction, 'apr-bound', 300, { payloadHash: payloadDigest(unboundAction, unboundPayload) });
+  const boundNoHash = verifyCapabilityToken(bound, unboundAction);
+  check('bound: payload-bound token presented without a payload hash is refused', boundNoHash.ok === false && /must be presented/.test(boundNoHash.reason), boundNoHash.reason);
+  const boundOk = verifyCapabilityToken(bound, unboundAction, { payloadHash: payloadDigest(unboundAction, unboundPayload) });
+  check('bound: the same token verifies with the matching payload hash', boundOk.ok === true, boundOk.reason);
+
   // ---- rejection ----
   const rej = createApproval(agent as never, 'deploy production release now', 'approval', 'suite reject', {});
   const rd = decideApproval(rej.id, owner as never, false, 'no');

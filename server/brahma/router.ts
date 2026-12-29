@@ -141,11 +141,13 @@ export function createBrahmaRouter(): Router {
   r.get('/executions', (_req, res) => res.json({ ok: true, executions: listExecutions(20) }));
   r.post('/execute', (req, res) => {
     const identity = id(req);
-    if (rateLimited(identity.id)) { res.status(429).json({ ok: false, error: 'Rate limit exceeded (Layer 18).' }); return; }
     if (denyWrite(identity, res)) return;
     const command = String(req.body?.command || '').trim();
     if (!command) { res.status(400).json({ ok: false, error: 'command is required' }); return; }
+    // Dry runs are previews: they never execute and do not consume the execution rate budget.
+    // Owner/operator auth still runs first; a refused guest attempt is audited as a denial.
     if (req.body?.dryRun) { res.json({ ok: true, dryRun: true, preview: classifyPreview(command) }); return; }
+    if (rateLimited(identity.id)) { res.status(429).json({ ok: false, error: 'Rate limit exceeded (Layer 18).' }); return; }
     const rec = executeCommand(identity, command, { agentId: req.body?.agentId });
     res.status(rec.status === 'blocked' ? 403 : 200).json({ ok: rec.status !== 'blocked', execution: rec, voiceState: rec.status === 'blocked' ? 'approval-required' : 'executing' });
   });
