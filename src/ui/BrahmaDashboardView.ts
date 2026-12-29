@@ -2,6 +2,7 @@ import {
   claimOwnerAuth,
   createBrahmaMemory,
   evaluateSecurityPolicy,
+  requestPolicyApproval,
   fetchAgentsAndTraces,
   fetchApiHub,
   fetchBrahmaMemories,
@@ -191,9 +192,16 @@ export function renderBrahmaDashboard(
       for (const a of ov.approvals.slice(0, 5)) {
         const item = document.createElement('div');
         item.className = 'bh-hub-item';
+        // Show the exact action and the bound payload the owner is approving, not a summary.
         const span = document.createElement('span');
-        span.textContent = `[${a.status}] ${a.action} → ${a.target}`;
+        span.textContent = `[${a.status}] ${a.action} (level: ${a.target})`;
         item.appendChild(span);
+        const detail = document.createElement('div');
+        detail.className = 'bh-hub-sub';
+        const hash = a.payloadHash ? `payload sha256 ${a.payloadHash.slice(0, 16)}…` : 'payload hash unavailable';
+        const exp = a.expiresAt ? ` · expires ${new Date(a.expiresAt).toLocaleTimeString()}` : '';
+        detail.textContent = `${hash}${exp}${a.payloadJson ? ` · payload ${a.payloadJson}` : ''}`;
+        item.appendChild(detail);
         if (a.status === 'pending') {
           const okB = document.createElement('button');
           okB.type = 'button';
@@ -219,8 +227,8 @@ export function renderBrahmaDashboard(
       }
     };
     reqBtn.addEventListener('click', async () => {
-      await evaluateSecurityPolicy({ action: 'deploy_production', role: 'owner', target: 'alo-crm' });
-      onToast('Created approval request for deploy_production');
+      const rq = await requestPolicyApproval({ action: 'deploy_production', target: 'alo-crm' });
+      onToast(rq.reason);
       await refresh();
     });
     row.appendChild(reqBtn);

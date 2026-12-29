@@ -141,6 +141,19 @@ async function main() {
     }
     check('inventory: every server.ts /api route except /api/server/health is guarded', serverFailures === 0 && guardedInServer.length === serverApi.length - 1, `failures=${serverFailures} guarded=${guardedInServer.length}/${serverApi.length - 1}`);
 
+    // Policy evaluation is side-effect-free over HTTP: it creates no approval and no token.
+    const apprBefore = await http(B, 'GET', '/api/brahma/approvals', { token: OWNER });
+    const countBefore = Array.isArray(apprBefore.json.approvals) ? apprBefore.json.approvals.length : -1;
+    const ev = await http(B, 'POST', '/api/brahma/policy/evaluate', { token: OWNER, body: { action: 'restart service brahma-testsvc' } });
+    const apprAfter = await http(B, 'GET', '/api/brahma/approvals', { token: OWNER });
+    const countAfter = Array.isArray(apprAfter.json.approvals) ? apprAfter.json.approvals.length : -2;
+    check('policy: evaluate returns a decision (200) without creating an approval', ev.status === 200 && typeof ev.json.decision === 'string' && countBefore === countAfter, `status=${ev.status} before=${countBefore} after=${countAfter}`);
+    const evAnon = await http(B, 'POST', '/api/brahma/policy/evaluate', { body: { action: 'deploy production' } });
+    check('policy: anonymous evaluate refused 401', evAnon.status === 401);
+    const selfApprove = await http(B, 'POST', '/api/brahma/approvals', { token: OWNER, body: { action: 'deploy production', level: 'auto', rationale: 'client-chosen level' } });
+    const lvl = (selfApprove.json.approval as { level?: string } | undefined)?.level;
+    check('approvals: client cannot downgrade the level (server policy wins)', selfApprove.status === 201 && lvl !== 'auto', `level=${lvl}`);
+
     // Denials are audit-logged (security-relevant denial logging).
     const denied = readAudit().filter((e) => e.result === 'denied');
     check('denial logging: denied requests are written to the audit ledger', denied.length >= protectedRoutes.length, `denied=${denied.length}`);

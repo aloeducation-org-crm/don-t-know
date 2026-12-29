@@ -1,3 +1,7 @@
+> **Historical document — superseded.** This report predates the security remediation pass on
+> branch `arena/aad00408-don-t-know`. Its check counts and "PASS" claims are not current.
+> Use `docs/PRODUCTION-ACCEPTANCE-GATES.md` and `docs/KNOWN-LIMITATIONS.md` for current status.
+
 # Final Acceptance Report — ALO AI Assistant (honest, evidence-based)
 Date: 2026-12-28 · Repo: aloeducation-org-crm/don-t-know · Branch: arena/0314df27-don-t-know
 Starting commit: 822335a → Final commit: see git log (this delivery).

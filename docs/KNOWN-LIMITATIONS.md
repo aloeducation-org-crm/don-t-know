@@ -43,31 +43,34 @@ this is claimed as deployed.
 
 ### Owner decisions required
 
-23. **Three BRAHMA GET routes are public** (`/agent-card`, `/host/executor/ops`,
-    `/evolution/metrics`). They are in `PUBLIC_BRAHMA_ROUTES` because existing
-    suites assert anonymous `200`. This conflicts with default-deny. The host-executor
-    list discloses operation names and the allowlist shape. Unblock: owner decision; if
-    they should be private, remove them from the allowlist and update those suites.
-24. **Lockfile drift on the base commit.** `package.json` declares `docx`, which is
-    missing from the committed `bun.lock`. `bun install --frozen-lockfile` fails on
-    the base commit. A refresh with `bun install` (Bun 1.5.0) changes 495 lines of
-    `bun.lock`, including re-resolved transitive pins (for example `nanoid`,
-    `node-fetch`, `safe-buffer`). The refresh is not committed here. Unblock: owner
-    review of the refreshed lock. CI is configured with `--frozen-lockfile`, so it stays
-    red until the lock is refreshed.
+23. **Anonymous discovery route (owner decision D3).** `/agent-card` and
+    `/.well-known/agent.json` are public and return a minimal card (name, version,
+    protocol, authentication note). `/host/executor/ops` and `/evolution/metrics` were
+    made owner-only in this pass; the earlier anonymous `200` assertions now assert `401`.
+    Unblock: owner ratifies the minimal public card, or removes it.
+24. **Lockfile change committed before owner approval (owner decision D2).** Commit
+    `06b63c0` refreshed `bun.lock` (203 packages added, 3 hoisted version changes). It is
+    on the working branch, not merged. The frozen-lockfile CI run passed on it. Unblock:
+    owner approves the change set, or asks for a smaller change (a new commit can revert it;
+    history is not rewritten).
 25. **Owner first-run credential claim not migrated** (see `docs/SECURITY-MIGRATION.md`).
     The dashboard reports it unavailable. Unblock: owner decision.
 
 ### Security model (accepted for now)
 
-26. **Replay and revocation state is in-memory per process.** A restart clears the
-    consumed and revoked token sets. Tokens expire within 300 s, so the window is bounded
-    but not zero. Unblock: persist the jti set (atomic store) if long-lived tokens are added.
+26. **Token and approval state is a single-process store.** Capability and approval records
+    are JSON files written with an atomic rename and a synchronous read-modify-write inside
+    one Node process. Two server processes on the same data directory could race and lose an
+    update. Run one instance per data directory. Multi-process locking is not implemented.
+    Restart survival is tested (a child process issues an approval and token, the parent
+    authorizes it).
 27. **Token secret is per-process in development.** Without `BRAHMA_HMAC_SECRET` in
     development, tokens do not survive restart or cross processes (by design; tested).
-28. **Dashboard policy check can queue an approval.** `evaluateSecurityPolicy` for an
-    approval-level action POSTs an approval request. The action is queued, not executed,
-    but the call has that side effect.
+28. **Policy evaluation is side-effect-free; approval creation is separate (resolved).**
+    `POST /api/brahma/policy/evaluate` returns a decision only. The dashboard's
+    `evaluateSecurityPolicy` no longer queues approvals. The "Request approval" button calls
+    `requestPolicyApproval`, which creates one explicitly. Behaviour change: the chat path that
+    detects Ubuntu-task text no longer queues an approval automatically. The owner must request it.
 29. **`injectionEvents` in the security overview is a heuristic** over the last 30
     audit events, not a full count.
 30. **Documents are written with `writeFileSync`** (generated outputs, not state). An
@@ -101,4 +104,35 @@ this is claimed as deployed.
     implemented.
 41. **Reverse-proxy trust** is opt-in (`TRUST_PROXY`). Without it, every request behind
     a proxy shares the proxy's address for rate limiting and the audit trail.
+
+### Remediation pass 2 (durable tokens, approvals, route classes)
+
+42. **No automatic rollback for `service.restart`.** The executor restarts an allowlisted
+    unit under a broker token, with a 60 s timeout and audit. It does not restore the
+    previous state. Unblock: a per-service rollback definition, reviewed by the owner.
+43. **Agent heartbeat proof has no route binding.** The proof is an HMAC over
+    `deviceId.timestamp` with a strictly increasing per-device timestamp. The agent class
+    permits only this one route, so the lack of route binding is accepted for now.
+44. **Multi-instance and high availability are not supported.** One process, one data
+    directory. No replication, no failover (see decision register).
+45. **`brahma-store.json` starts empty after quarantine.** A corrupt store is preserved
+    as a `.corrupt-*` file, and the server starts with an empty store. The reset is logged
+    but is still a reset. The approvals and token stores do not reset; they fail closed.
+46. **Legacy suite count is unreconciled.** `tests/brahma.test.ts` (legacy, TAP output)
+    reports `# pass 9`. An earlier baseline recorded a different number for the same suite.
+    The earlier figure is not reproduced. The current run is recorded as-is.
+47. **Legacy modules are retained.** `server/brahmaSecurityGateway.ts` and
+    `server/brahmaCore.ts` have one caller each (the legacy suite). `server/brahma/index.ts`
+    and `src/ui/BrahmaView.ts` have no importers. See `docs/architecture/LEGACY-DEPENDENCY-MAP.md`.
+48. **Historical status reports overstate.** `docs/FINAL-ACCEPTANCE-REPORT.md`,
+    `docs/FINAL-PROJECT-ACCEPTANCE-REPORT.md` and `docs/SECURITY-TEST-REPORT.md` predate
+    this pass. They carry a banner. Use `docs/PRODUCTION-ACCEPTANCE-GATES.md` for current status.
+49. **Policy level `policy` and `manual` are treated as approval-required.** The gate is
+    fail-closed. Standing authorization (`policy`) is not implemented.
+50. **External "Atlas" is unidentified.** The directive names no URL and three projects match.
+    Nothing was integrated. Unblock: owner names the repository (decision register D-ATLAS).
+51. **Plannotator is not integrated.** If adopted, it can only give feedback. Its approve
+    action must never reach the gateway.
+52. **Advisory scan of dependencies not run.** Owner action before deployment.
+53. **Browser verification of the dashboard not run.** Adapter tests cover the server side.
 

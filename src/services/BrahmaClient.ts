@@ -1,7 +1,7 @@
 /** ALO BRAHMA client — personal AI twin foundation (Phase 1). Relative URLs only. */
 export interface BrahmaStatus { ok: boolean; product?: string; authMode?: string; tokenConfigured?: boolean; identity?: { id?: string; role?: string; source?: string }; health?: { status?: string; memUsedPct?: number; mode?: string; geminiConfigured?: boolean }; approvals?: { pending?: number }; error?: string }
 export interface BrahmaExecution { id: string; command: string; status: string; decisionSummary: string; result: string; durationMs: number; steps: Array<{ id: string; title: string; status: string; summary: string; durationMs?: number; permission?: string }> }
-export interface BrahmaApproval { id: string; action: string; level: string; rationale: string; status: string; createdAt: string }
+export interface BrahmaApproval { id: string; action: string; level: string; rationale: string; status: string; createdAt: string; expiresAt?: string; payloadHash?: string; payload?: Record<string, unknown> }
 export interface BrahmaSkill { id: string; manifest: { name: string; version: number; language: string; hash: string; sbom: string[] }; status: string; safetyPassed: boolean; safetyFindings: string[] }
 export interface BrahmaMemory { id: string; type: string; key: string; value: string; source: string; verified?: boolean }
 
@@ -141,7 +141,7 @@ export const brahmaRagEvaluate = (cases: Array<{ query: string; expectedDocIds?:
 
 export interface SecurityOverview {
   summary: { auth: { mode: string }; auditChainValid: boolean; auditEntries: number; injectionEvents: number; pendingApprovals: number };
-  approvals: Array<{ id: string; status: string; action: string; target: string; reason: string }>;
+  approvals: Array<{ id: string; status: string; action: string; target: string; reason: string; expiresAt?: string; payloadHash?: string; payloadJson?: string }>;
 }
 export interface PolicyDecision { allowed: boolean; requiresApproval: boolean; decision: string; reason: string }
 export interface ServerInventory { servers: Array<{ id: string; name: string; status: string; cpuCores?: number; ramUsedPct?: number; ramTotalGb?: number; reportedSpec?: string }>; autoFailoverEnabled: boolean }
@@ -189,7 +189,7 @@ export async function fetchSecurityOverview(): Promise<SecurityOverview | null> 
         injectionEvents,
         pendingApprovals: sa.pendingApprovals ?? ap.approvals.filter((a) => a.status === 'pending').length,
       },
-      approvals: ap.approvals.map((a) => ({ id: a.id, status: a.status, action: a.action, target: a.level, reason: a.rationale })),
+      approvals: ap.approvals.map((a) => ({ id: a.id, status: a.status, action: a.action, target: a.level, reason: a.rationale, expiresAt: a.expiresAt, payloadHash: a.payloadHash, payloadJson: a.payload ? JSON.stringify(a.payload).slice(0, 300) : undefined })),
     };
   } catch {
     return null;
@@ -240,26 +240,34 @@ export async function updateSystemMode(mode: string): Promise<{ ok: boolean; err
 }
 
 /** Policy check through the server's Command Matrix. Dry-run only: nothing executes here. */
+/** Side-effect-free policy evaluation (POST /api/brahma/policy/evaluate). Never queues an approval or runs an action. */
+export const brahmaPolicyEvaluate = (action: string) => j<{ ok: boolean; decision: string; requiresApproval: boolean; level: string; rule: { id: string; label: string; rationale: string }; injectionFindings: string[] }>('/api/brahma/policy/evaluate', { method: 'POST', headers: headers(true), body: JSON.stringify({ action }) });
+/** Explicit approval creation (POST /api/brahma/approvals). The owner triggers this; evaluation never does. */
+export const brahmaRequestApproval = (action: string, rationale: string, payload: Record<string, unknown> = {}) => j<{ ok?: boolean; approval?: { id: string }; error?: string }>('/api/brahma/approvals', { method: 'POST', headers: headers(true), body: JSON.stringify({ action, rationale, payload }) });
+
 export async function evaluateSecurityPolicy(params: { action: string; role?: string; target?: string; promptText?: string }): Promise<PolicyDecision> {
   if (params.promptText) {
     const scan = await brahmaScan(params.promptText);
     if (scan.blocked) return { allowed: false, requiresApproval: false, decision: 'blocked_injection', reason: `Prompt injection guard: ${scan.findings.join('; ')}` };
   }
   const action = params.target ? `${params.action} ${params.target}` : params.action;
-  const pre = await brahmaExecute(action, true) as { preview?: { rule?: { id?: string; label?: string; level?: string; rationale?: string } } };
-  const rule = pre.preview?.rule;
-  const level = rule?.level ?? 'approval';
-  if (level === 'deny') return { allowed: false, requiresApproval: false, decision: 'denied', reason: `Denied by policy (${rule?.id ?? 'matrix'}): ${rule?.rationale ?? ''}` };
+  const pre = await brahmaPolicyEvaluate(action);
+  const level = pre.level || 'approval';
+  if (level === 'denied') return { allowed: false, requiresApproval: false, decision: 'denied', reason: `Denied by policy (${pre.rule?.id ?? 'matrix'}): ${pre.rule?.rationale ?? ''}` };
   if (level !== 'auto') {
-    const q = await j<{ ok?: boolean; approval?: { id: string }; error?: string }>('/api/brahma/approvals', { method: 'POST', headers: headers(true), body: JSON.stringify({ action, rationale: rule?.rationale }) });
-    return {
-      allowed: false,
-      requiresApproval: true,
-      decision: 'approval_required',
-      reason: q.approval ? `Owner approval required (${q.approval.id}). Queued in Approvals; not executed.` : (q.error ?? 'Owner approval required; not executed.'),
-    };
+    return { allowed: false, requiresApproval: true, decision: 'approval_required', reason: `Owner approval required (level: ${level}). Not executed and nothing was queued; the owner must request approval explicitly.` };
   }
-  return { allowed: true, requiresApproval: false, decision: 'auto', reason: `Allowed by ${rule?.id ?? 'matrix'} (auto).` };
+  return { allowed: true, requiresApproval: false, decision: 'auto', reason: `Allowed by ${pre.rule?.id ?? 'matrix'} (auto).` };
+}
+
+/** Explicit owner action: evaluate, then create the approval request for the exact action shown. */
+export async function requestPolicyApproval(params: { action: string; target?: string }): Promise<{ ok: boolean; approvalId?: string; reason: string }> {
+  const action = params.target ? `${params.action} ${params.target}` : params.action;
+  const pre = await brahmaPolicyEvaluate(action);
+  if (pre.level === 'denied') return { ok: false, reason: `Denied by policy (${pre.rule?.id ?? 'matrix'}); no approval can be requested.` };
+  const q = await brahmaRequestApproval(action, pre.rule?.rationale || 'Owner-requested approval', {});
+  if (q.approval) return { ok: true, approvalId: q.approval.id, reason: `Approval ${q.approval.id} requested for the exact action shown. Not executed.` };
+  return { ok: false, reason: q.error ?? 'Approval request was not recorded.' };
 }
 
 export async function verifyAuditIntegrity(): Promise<{ valid: boolean; checked: number; reason?: string }> {

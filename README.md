@@ -61,19 +61,28 @@ Key modules:
   audit ledger. With `NODE_ENV=production`, the server refuses to start without
   `BRAHMA_OWNER_TOKEN`. Without any token in development, the server runs
   "dev-open" for local preview only.
-- **Public BRAHMA routes** (`PUBLIC_BRAHMA_ROUTES`, reviewed): `GET /ready`,
-  `GET /version`, `GET /status` (no secrets), `GET /customer/status`,
-  `GET /customer/kb`, `POST /customer/chat`, `GET /integrations/spotify/callback`,
-  `GET /agent-card`, `GET /host/executor/ops`, `GET /evolution/metrics`.
-  The last three are an open owner decision (see `docs/KNOWN-LIMITATIONS.md`).
+- **Route classes (backend-enforced, see `docs/architecture/ALO-CURRENT-ARCHITECTURE.md` §3).**
+  - *Public* (`PUBLIC_BRAHMA_ROUTES`): `GET /ready`, `GET /version`, `GET /status` (no secrets),
+    `GET /customer/status`, `GET /customer/kb`, `POST /customer/chat` (customer namespace only),
+    `GET /integrations/spotify/callback` (state-verified), `GET /agent-card` (minimal card; owner decision D3).
+  - *Agent* (`AGENT_BRAHMA_ROUTES`): `POST /servers/heartbeat`. Each request must carry a
+    per-device HMAC proof with a strictly newer timestamp. Revoked devices are refused.
+  - *Owner / operator*: everything else. Anonymous requests get `401 AUTH_REQUIRED`.
+  - *Owner-approved privileged*: no route executes directly. Execution requires a single-use,
+    payload-bound token issued after an owner decision.
 - **Other public routes:** `GET /api/server/health`, `GET /api/hardware/pinouts`,
-  `GET /.well-known/agent.json`.
+  `GET /.well-known/agent.json` (minimal card).
 - **Role and action rules.** Each write handler also checks the role
-  (`denyWrite`). The command matrix classifies every action as `auto`,
-  `approval`, or `deny`.
-- **Capability tokens.** An approved action yields a short-lived token: scoped to
-  one action, single-use (replay refused), revocable, and expiring after 300 s.
-  Tokens are HMAC-signed with `BRAHMA_HMAC_SECRET`.
+  (`denyWrite`). The command matrix classifies every action as `auto`, `policy`,
+  `approval`, `manual`, or `denied`. Anything other than `auto` needs an owner decision.
+- **Approvals.** `POST /api/brahma/policy/evaluate` returns a decision and changes nothing.
+  Approval creation is a separate call. Each approval stores a SHA-256 of its exact payload,
+  expires after 15 minutes if undecided, and is decided only by the owner. The AI and agents
+  cannot approve.
+- **Capability tokens.** An approved action yields a token bound to that action, the
+  approval id and the payload hash. It is single-use, revocable, durable across restart,
+  and expires after at most 300 s. Tokens are HMAC-signed with `BRAHMA_HMAC_SECRET`.
+  Execution re-checks the payload before the token is consumed.
 - **Prompt-injection guard.** Owner and customer inputs are scanned before use.
   Matches return `PROMPT_INJECTION_BLOCKED` (403) and are audited.
 
@@ -201,6 +210,7 @@ npm run test:platform:server        # routes, auth, customer isolation, prompt/c
 npm run test:platform:tokens        # capability tokens: expiry, replay, revocation, rotation, fail-closed
 npm run test:platform:persistence   # atomic writes, quarantine, migration, restart round trip
 npm run test:platform:adapters      # dashboard adapters against the live server
+npm run test:platform:approvals     # approvals: payload binding, single use, expiry, restart, corruption
 npm run test:brahma:<name>          # individual legacy BRAHMA suites (see package.json)
 ```
 
@@ -274,4 +284,13 @@ tested in staging first.
 `docs/SECURITY-ARCHITECTURE.md`, `docs/SECURITY-MIGRATION.md`,
 `docs/KNOWN-LIMITATIONS.md`, `docs/API-REFERENCE.md`, `docs/AI-PROVIDER-SETUP.md`,
 `docs/CUSTOMER-CHAT-ISOLATION.md`, `docs/BACKUP-RESTORE.md`,
-`docs/PRODUCTION-DEPLOYMENT.md`, `docs/UBUNTU-SERVER-AGENT.md`.
+`docs/PRODUCTION-DEPLOYMENT.md`, `docs/PRODUCTION-ACCEPTANCE-GATES.md`,
+`docs/UBUNTU-SERVER-AGENT.md`, `docs/architecture/ALO-CURRENT-ARCHITECTURE.md`,
+`docs/architecture/LEGACY-DEPENDENCY-MAP.md`, `docs/architecture/OPEN-SOURCE-INTEGRATION-AUDIT.md`,
+`docs/architecture/INTEGRATION-DECISION-REGISTER.md`, `docs/security/EXTERNAL-COMPONENT-THREAT-MODEL.md`,
+`docs/security/INTEGRATION-SECURITY-REQUIREMENTS.md`, `docs/security/SECRETS-ROTATION.md`.
+
+Status: this branch is **not deployed** and is **not ready for production** (see
+`docs/PRODUCTION-ACCEPTANCE-GATES.md`). Several gates need owner decisions or host evidence.
+Historical status reports (`docs/FINAL-*`, `docs/SECURITY-TEST-REPORT.md`) predate the
+current pass and are superseded.

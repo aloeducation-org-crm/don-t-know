@@ -100,3 +100,32 @@ Re-enabling a claim flow is an owner decision and is not part of this change.
   quarantine, non-overwriting migration, restart round trip, corrupt-state startup.
 - `npm run test:brahma:legacy` (`tests/brahma.test.ts`) — legacy suite, now isolated
   to a temporary data directory.
+
+## 7. Remediation pass 2 — durable tokens, approvals, route classes
+
+Branch `arena/aad00408-don-t-know`. Behaviour changes an operator or client will see:
+
+| Area | Before | Now | Client action |
+|---|---|---|---|
+| `GET /api/brahma/host/executor/ops` | anonymous 200 | owner/operator token required (401 without it) | send the owner token |
+| `GET /api/brahma/evolution/metrics` | anonymous 200 | owner/operator token required | send the owner token |
+| `GET /api/brahma/agent-card`, `/.well-known/agent.json` | full card (tools, skills, host, policy detail) | minimal card only | none for owners; the full detail is not served anonymously |
+| `POST /api/brahma/servers/heartbeat` | denied by the default-deny gate in token mode, so paired devices could not heartbeat | agent class: device HMAC proof, replay refused (timestamp must increase per device) | devices must send a strictly newer timestamp each time |
+| `POST /api/brahma/policy/evaluate` | (did not exist) | side-effect-free decision | use it for "what would happen" checks |
+| `POST /api/brahma/approvals` | client could supply `level` | level comes from server policy; payload is hashed | do not rely on a client-supplied level |
+| `POST /api/brahma/approvals/:id/decide` | token issued by the route | token bound to the approved payload; approval reports 409 when not pending, 404 when unknown | re-request approval if an old token is refused |
+| Capability tokens | 5-minute token issued at the auto level too | no token for auto-level actions; tokens bound to payload hash and single use; durable revocation and replay state | retry the approved action with the newly issued token |
+| Dashboard "policy check" | could queue an approval as a side effect | evaluation only; approval requested by an explicit button | none |
+| Chat text that matches an Ubuntu-task pattern | queued an approval automatically | shows "approval required"; the owner must request it | request approval from the dashboard |
+
+New state files under `ALO_DATA_DIR` (or the environment overrides):
+- `brahma-approvals.json` (`BRAHMA_APPROVALS_FILE`). Created on first use.
+- `brahma-capability-state.json` (`BRAHMA_CAPABILITY_FILE`). Created on first use.
+
+Both use the fail-closed store: if one is corrupt the feature refuses until the owner restores
+or moves it aside. Nothing is reset automatically. Tokens issued before this change are
+refused at execution after the upgrade: their approvals were held in memory and are not in the
+new store, so `authorizeApprovedExecution` finds no approval record. Re-request approval.
+
+Operators who relied on an anonymous `host/executor/ops` or `evolution/metrics` probe
+should use an owner token. There is no compatibility flag, and none is planned.
