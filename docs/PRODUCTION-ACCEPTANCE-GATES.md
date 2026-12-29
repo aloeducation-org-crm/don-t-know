@@ -7,8 +7,8 @@ provider account or an owner decision stays BLOCKED until that evidence exists.
 Status values: PASS (evidence attached), PARTIAL (some evidence, some missing), BLOCKED
 (needs something not available here), NOT RUN (not attempted), FAIL.
 
-Evidence snapshot: branch `arena/aad00408-don-t-know`, commit `fd4b56b` (plus the documentation
-commit that follows it). Full gate run in the sandbox: typecheck (frontend and server) exit 0,
+Evidence snapshot: branch `arena/aad00408-don-t-know`, commit `22963f9` (documentation on top of
+`fd4b56b`). Full gate run in the sandbox: typecheck (frontend and server) exit 0,
 lint exit 0, `npm test` 14/14 suites exit 0, `npm run build` exit 0.
 
 ## Gate 0 — Repository readiness: PASS (sandbox evidence)
@@ -24,7 +24,9 @@ lint exit 0, `npm test` 14/14 suites exit 0, `npm run build` exit 0.
 - [x] Route inventory: every parsed BRAHMA route (158), zara route (25) and `/api` route in `server.ts`
       is classified and probed anonymously (`platform-server`).
 - [x] CI strict run (`frozen_lockfile=true`) passed on `06b63c0` (run 52499272363, all steps).
-      Run on `fd4b56b`: see the final report (queued at the time of writing).
+- [x] CI on `fd4b56b`: push run 52500827577 and PR run 52500834791, all steps success (frozen install,
+      typecheck, lint, test, build).
+- [x] CI on `22963f9`: push run 52501841504 and PR run 52501847401, all steps success.
 
 ## Gate 1 — Server A audit: BLOCKED (owner access and approval)
 
@@ -59,6 +61,11 @@ lint exit 0, `npm test` 14/14 suites exit 0, `npm run build` exit 0.
 - [x] Approvals: payload SHA-256 binding, owner-only decision, 15-minute pending TTL,
       execution window, single use, AI self-approval refused, server-side level (`platform-approvals`).
 - [x] Policy evaluation is side-effect-free, including over HTTP (`platform-server`).
+- [x] Live production boot in the sandbox (`NODE_ENV=production`, `BRAHMA_SERVER=A`, `TRUST_PROXY=1`, temp data dir):
+      `/api/brahma/ready` 200; anonymous `audit`, `host/executor/ops`, `evolution/metrics`, `policy/evaluate`,
+      `/api/mcp/projects` 401; anonymous `/api/brahma/agent-card` keys `name,description,version,protocol,authentication`
+      only; heartbeat without proof 401; data dir 700; audit file 600; secret values in the log 0 matches.
+      (Run on the sandbox only, not on Server A.)
 - [ ] Owner-approved end-to-end action on a real host (for example a named test service restart). **BLOCKED** (owner, Server A).
 
 ## Gate 5 — Staging and live provider acceptance: BLOCKED
