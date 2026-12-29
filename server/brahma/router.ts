@@ -11,7 +11,9 @@ import { COMMAND_MATRIX } from './policy.ts';
 import { createApproval, listApprovals, decideApproval, approvalStats, authorizeApprovedExecution, payloadDigest } from './approvals.ts';
 import { executeCommand, listExecutions, classifyPreview } from './orchestrator.ts';
 import { getHealthSnapshot, setMode, RESOURCE_BUDGET } from './health.ts';
-import { addMemory, listMemories, deleteMemory, memoryStats } from './memoryEngine.ts';
+import { addMemory, listMemories, deleteMemory, memoryStats, retrieveMemories, memorySummary, setMemoryApproval, forgetCandidates, forgetMemories, getMemory } from './memoryEngine.ts';
+import { createTaskState, recordToolResult, recordTaskProgress, markTaskCompleted, listTaskStates } from './taskState.ts';
+import { PROGRESS_PHASES, categoryFromText } from './conversation.ts';
 import { stageSkill, listSkills, promoteSkill, rollbackSkill } from './skillCrucible.ts';
 import { COMPONENTS, checkWiring, pinConflictCheck } from './hardware.ts';
 import { AGENTS, MODULES, SECURITY_LAYERS, ROADMAP, INTEGRATIONS } from './catalog.ts';
@@ -113,6 +115,18 @@ export function createBrahmaRouter(): Router {
     if (identity.role === 'guest' && authMode() === 'token') {
       audit(identity.id, identity.role, `${req.method} /api/brahma${req.path}`, 'denied', 'Unauthenticated request blocked by default-deny route policy.');
       res.status(401).json({ ok: false, error: 'Owner/operator token required.', code: 'AUTH_REQUIRED' });
+      return;
+    }
+    next();
+  });
+
+  // Owner memory is owner-only, enforced here for every /memory route (Pass 4). Operators and
+  // guests never read or change it, whether the route is new or pre-existing.
+  r.use('/memory', (req, res, next) => {
+    const identity = id(req);
+    if (identity.role !== 'owner') {
+      audit(identity.id, identity.role, `${req.method} /api/brahma/memory${req.path === '/' ? '' : req.path}`, 'denied', 'Owner memory is accessible only in an authenticated owner session.');
+      res.status(403).json({ ok: false, error: 'Owner session required for memory.', code: 'OWNER_ONLY' });
       return;
     }
     next();
@@ -504,7 +518,7 @@ export function createBrahmaRouter(): Router {
     const identity = id(req); if (denyWrite(identity, res)) return;
     const text = String(req.body?.message || req.body?.text || '').trim().slice(0, 4000);
     if (!text) { res.status(400).json({ ok: false, error: 'message required' }); return; }
-    const out = await brahmaChat(identity, text, { mode: req.body?.mode, dataClass: req.body?.dataClass, conversationId: req.body?.conversationId });
+    const out = await brahmaChat(identity, text, { mode: req.body?.mode, dataClass: req.body?.dataClass, conversationId: req.body?.conversationId, authorizeSensitive: req.body?.authorizeSensitive === true });
     // Persist to conversation when provided.
     if (req.body?.conversationId) {
       const conv = getStore().conversations.find((c) => c.id === req.body.conversationId);
@@ -523,9 +537,19 @@ export function createBrahmaRouter(): Router {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
+    const cid = typeof req.body?.conversationId === 'string' ? req.body.conversationId : undefined;
+    const conversation = cid && (identity.role === 'owner' || identity.role === 'operator') ? getStore().conversations.find((c) => c.id === cid) : undefined;
+    let answer = '';
     try {
-      for await (const ev of brahmaChatStream(identity, text, { mode: req.body?.mode, dataClass: req.body?.dataClass })) {
+      for await (const ev of brahmaChatStream(identity, text, { mode: req.body?.mode, dataClass: req.body?.dataClass, conversationId: cid, authorizeSensitive: req.body?.authorizeSensitive === true })) {
+        if (ev.type === 'chunk') answer += ev.data;
         res.write(`event: ${ev.type}\ndata: ${JSON.stringify({ data: ev.data, meta: ev.meta || undefined })}\n\n`);
+      }
+      // Persist the completed turn (the same as /chat). Partial or failed streams are not saved as answers.
+      if (conversation && answer.trim()) {
+        conversation.messages.push({ ts: new Date().toISOString(), role: 'owner', text: redactSecrets(text) });
+        conversation.messages.push({ ts: new Date().toISOString(), role: 'assistant', text: answer.slice(0, 4000) });
+        conversation.updatedAt = new Date().toISOString(); touch();
       }
     } catch (e) {
       res.write(`event: error\ndata: ${JSON.stringify({ data: e instanceof Error ? e.message : 'stream failed' })}\n\n`);
@@ -559,9 +583,104 @@ export function createBrahmaRouter(): Router {
     audit(identity.id, identity.role, 'memory:correct', 'allowed', out.item!.key);
     res.json({ ok: true, item: out.item });
   });
+  // ===== Pass 4: owner memory controls, retrieval, forget workflow, history =====
+  r.get('/memory/summary', (req, res) => {
+    const identity = id(req);
+    if (identity.role !== 'owner') { res.status(403).json({ ok: false, error: 'Owner session required for memory.', code: 'OWNER_ONLY' }); return; }
+    res.json(memorySummary(identity));
+  });
+  r.get('/memory/retrieve', (req, res) => {
+    const identity = id(req);
+    const out = retrieveMemories(identity, String(req.query.q || '').slice(0, 400), { limit: Number(req.query.limit) || 5 });
+    if (!out.ok) { res.status(401).json({ ok: false, error: out.reason }); return; }
+    res.json({ ok: true, items: out.items, excludedUnsafe: out.excludedUnsafe });
+  });
+  r.post('/memory/remember', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const value = String(req.body?.value || '').trim().slice(0, 2000);
+    if (!value) { res.status(400).json({ ok: false, error: 'value required' }); return; }
+    if (looksLikeCredential(value)) {
+      audit(identity.id, identity.role, 'memory:write', 'denied', 'Credential-shaped value refused (never stored in memory).');
+      res.status(400).json({ ok: false, error: 'Refused: value looks like a credential. Secrets belong in the vault/env, not memory.', code: 'CREDENTIAL_REFUSED' });
+      return;
+    }
+    const sensitive = /password|passcode|\bpin\b|\botp\b|\bnid\b|passport|bank|card number|date of birth/i.test(value);
+    if (sensitive && req.body?.authorizeSensitive !== true) {
+      res.status(409).json({ ok: false, code: 'SENSITIVE_NEEDS_AUTHORIZATION', error: 'Sensitive content needs explicit authorization (authorizeSensitive: true).' });
+      return;
+    }
+    const category = (['preference', 'personal', 'project', 'conversation', 'operational', 'task'].includes(req.body?.category) ? req.body.category : categoryFromText(value));
+    const out = addMemory({ type: 'personal', key: String(req.body?.key || value.slice(0, 60)), value, source: identity.id, category, sourceRef: 'manual', confidence: 1, approval: 'approved', verified: Boolean(req.body?.verified) });
+    audit(identity.id, identity.role, 'memory:write', 'allowed', `${out.item.id} category=${category}${out.deduped ? ' deduped' : ''}${out.supersedes ? ` superseded=${out.supersedes.join(',')}` : ''}`);
+    res.status(201).json({ ok: true, item: out.item, deduped: out.deduped, supersedes: out.supersedes || [] });
+  });
+  r.post('/memory/:id/approve', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const decision = req.body?.decision === 'rejected' ? 'rejected' : 'approved';
+    const out = setMemoryApproval(String(req.params.id), decision, identity);
+    if (!out.ok) { res.status(400).json({ ok: false, error: out.error }); return; }
+    res.json({ ok: true, item: out.item });
+  });
+  r.post('/memory/forget', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
+    const query = String(req.body?.query || '').slice(0, 200);
+    if (!req.body?.confirm || !ids.length) {
+      // Preview only. Nothing is deleted without confirm: true and explicit ids.
+      const preview = forgetCandidates(identity, query);
+      res.json({ ok: true, deleted: false, preview: true, candidates: preview.candidates, note: 'Send {ids:[...], confirm:true} to delete the selected items.' });
+      return;
+    }
+    const out = forgetMemories(identity, ids);
+    if (!out.ok) { res.status(403).json(out); return; }
+    res.json({ ...out, deleted: out.deleted.length > 0 });
+  });
+  r.get('/memory/history', (req, res) => {
+    const identity = id(req);
+    if (identity.role !== 'owner') { res.status(403).json({ ok: false, error: 'Owner session required for memory.', code: 'OWNER_ONLY' }); return; }
+    const limit = Math.min(Number(req.query.limit) || 100, 500);
+    const events = listAudit(500).filter((e) => String(e.action).startsWith('memory:') || String(e.action).startsWith('task:')).slice(0, limit);
+    res.json({ ok: true, events });
+  });
+  // ===== Pass 4: task continuity =====
+  r.get('/tasks/state', (req, res) => {
+    const identity = id(req);
+    if (identity.role !== 'owner') { res.status(403).json({ ok: false, error: 'Owner session required for memory.', code: 'OWNER_ONLY' }); return; }
+    res.json({ ok: true, tasks: listTaskStates(identity).slice(0, 50) });
+  });
+  r.post('/tasks/state', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = createTaskState(identity, {
+      title: String(req.body?.title || ''), intent: req.body?.intent, repo: req.body?.repo, branch: req.body?.branch,
+      conversationId: req.body?.conversationId, pendingSteps: Array.isArray(req.body?.pendingSteps) ? req.body.pendingSteps.map(String) : [],
+      approvalsRequired: Array.isArray(req.body?.approvalsRequired) ? req.body.approvalsRequired.map(String) : [],
+    });
+    if (!out.ok) { res.status(400).json(out); return; }
+    res.status(201).json(out);
+  });
+  r.post('/tasks/state/:tid/tool-result', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = recordToolResult(identity, String(req.params.tid), {
+      tool: String(req.body?.tool || ''), ok: req.body?.ok === true, summary: String(req.body?.summary || ''),
+      commit: req.body?.commit ? String(req.body.commit) : undefined, completesStep: req.body?.completesStep ? String(req.body.completesStep) : undefined,
+    });
+    res.status(out.ok ? 200 : 400).json(out);
+  });
+  r.post('/tasks/state/:tid/progress', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const phase = String(req.body?.phase || '');
+    if (!(PROGRESS_PHASES as readonly string[]).includes(phase)) { res.status(400).json({ ok: false, error: `phase must be one of: ${PROGRESS_PHASES.join(', ')}` }); return; }
+    const changed = recordTaskProgress(String(req.params.tid), phase, String(req.body?.detail || ''));
+    res.json({ ok: true, recorded: changed });
+  });
+  r.post('/tasks/state/:tid/complete', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = markTaskCompleted(identity, String(req.params.tid));
+    res.status(out.ok ? 200 : 409).json(out);
+  });
   r.get('/memory/export', (req, res) => {
     const identity = id(req);
-    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required for export.' }); return; }
+    if (identity.role !== 'owner') { res.status(403).json({ ok: false, error: 'Owner session required for memory.', code: 'OWNER_ONLY' }); return; }
     // Secrets are refused at write-time, so export never contains credentials by construction.
     res.json({ ok: true, ...exportMemories() });
   });

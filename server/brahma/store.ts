@@ -18,6 +18,29 @@ export const STORE_VERSION = 2;
 
 export interface ConversationMsg { ts: string; role: 'owner' | 'assistant' | 'system'; text: string }
 export interface Conversation { id: string; title: string; lang: 'bn-BD' | 'en-US'; messages: ConversationMsg[]; createdAt: string; updatedAt: string }
+/** Pass 4: persistent task context for continuation after interruption. Owner data only. */
+export interface TaskState {
+  id: string;
+  title: string;
+  /** The owner's original intent, redacted and truncated. */
+  intent: string;
+  repo?: string;
+  branch?: string;
+  /** Only set from a tool or git result, never from model text. */
+  lastVerifiedCommit?: string;
+  status: 'active' | 'waiting-approval' | 'blocked' | 'interrupted' | 'completed' | 'failed';
+  completedSteps: string[];
+  pendingSteps: string[];
+  toolResults: Array<{ ts: string; tool: string; ok: boolean; summary: string }>;
+  blockers: string[];
+  approvalsRequired: string[];
+  nextOperation?: string;
+  /** Bounded progress log: phase changes only. */
+  progress: Array<{ ts: string; phase: string; detail: string }>;
+  conversationId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
 export interface AgentTask { id: string; title: string; agentId: string; status: 'queued' | 'running' | 'waiting-approval' | 'completed' | 'failed' | 'cancelled' | 'rolled-back'; steps: string[]; result: string; evidence: string; createdAt: string; updatedAt: string }
 export interface Device { id: string; platform: 'windows' | 'android' | 'ubuntu-agent' | 'server-b'; name: string; secretHash: string; status: 'paired' | 'revoked'; /** Highest heartbeat timestamp (ms) accepted; replays at or below it are refused. */ lastProofTs?: number; lastSeenAt?: string; info: Record<string, unknown>; createdAt: string }
 export interface ServerReport { deviceId: string; ts: string; telemetry: Record<string, unknown> }
@@ -62,6 +85,8 @@ export interface BrahmaStore {
   version: number;
   conversations: Conversation[];
   agentTasks: AgentTask[];
+  /** Pass 4 task continuity records (see taskState.ts). */
+  taskStates: TaskState[];
   devices: Device[];
   serverReports: ServerReport[];
   customerSessions: CustomerSession[];
@@ -81,7 +106,7 @@ export interface BrahmaStore {
 }
 
 function empty(): BrahmaStore {
-  return { version: STORE_VERSION, conversations: [], agentTasks: [], devices: [], serverReports: [], customerSessions: [], customerKb: [], backups: [], providerUsage: [], agentConfigs: {}, incidents: [], workspaces: [], selfEditProposals: [], privilegeRequests: [], evolutionRuns: [], knowledgeItems: [], remediationLog: [], ragChunks: [], ingestionJobs: [] };
+  return { version: STORE_VERSION, conversations: [], agentTasks: [], taskStates: [], devices: [], serverReports: [], customerSessions: [], customerKb: [], backups: [], providerUsage: [], agentConfigs: {}, incidents: [], workspaces: [], selfEditProposals: [], privilegeRequests: [], evolutionRuns: [], knowledgeItems: [], remediationLog: [], ragChunks: [], ingestionJobs: [] };
 }
 
 let data: BrahmaStore = empty();
@@ -115,6 +140,7 @@ export function migrate(raw: unknown): BrahmaStore {
     version: STORE_VERSION,
     conversations: Array.isArray(r.conversations) ? r.conversations : [],
     agentTasks: Array.isArray(r.agentTasks) ? r.agentTasks : [],
+    taskStates: Array.isArray(r.taskStates) ? r.taskStates : [],
     devices: Array.isArray(r.devices) ? r.devices : [],
     serverReports: Array.isArray(r.serverReports) ? r.serverReports : [],
     customerSessions: Array.isArray(r.customerSessions) ? r.customerSessions : [],

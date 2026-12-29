@@ -28,6 +28,7 @@
     "test:platform:persistence": "tsx tests/platform-persistence.test.ts",
     "test:platform:adapters": "tsx tests/platform-dashboard-adapters.test.ts",
     "test:platform:approvals": "tsx tests/platform-approvals.test.ts",
+    "test:platform:conversation": "tsx tests/platform-conversation.test.ts",
     "test": "tsx tests/run-all.ts"
   },
   "dependencies": {

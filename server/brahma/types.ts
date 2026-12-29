@@ -128,6 +128,10 @@ export type BrahmaAgent = {
 
 export type MemoryType = 'personal' | 'project' | 'operational' | 'knowledge';
 
+/** Pass 4 categories (A–F). Stored alongside the existing `type` scope; old records have none. */
+export type MemoryCategory = 'preference' | 'personal' | 'project' | 'conversation' | 'operational' | 'task';
+export type MemoryApproval = 'approved' | 'pending' | 'rejected';
+
 export type BrahmaMemory = {
   id: string;
   type: MemoryType;
@@ -138,6 +142,17 @@ export type BrahmaMemory = {
   updatedAt: string;
   expiresAt?: string;
   verified: boolean;
+  /** Optional Pass 4 fields. Legacy records without them are treated as approved, active, unscoped. */
+  category?: MemoryCategory;
+  /** Where the memory came from, e.g. `conv:<id>#<index>` or `manual`. Never a secret. */
+  sourceRef?: string;
+  /** 0..1. Explicit owner statements are 1.0; inferred proposals are lower. */
+  confidence?: number;
+  approval?: MemoryApproval;
+  status?: 'active' | 'superseded';
+  supersededBy?: string;
+  /** `until-deleted` (default) or `ttl` (expiresAt set). */
+  retention?: 'until-deleted' | 'ttl';
 };
 
 export type SkillManifest = {
