@@ -1,0 +1,1053 @@
+# ALO AI ASSISTANT
+# COMPLETE AUTONOMOUS AI ENGINEERING PLATFORM
+## Enterprise-Grade, Self-Improving, Browser-Enabled, Multi-Agent and Security-First System
+
+PROJECT IDENTITY
+
+Product: ALO AI Assistant  
+Internal Platform Identity: ALO BRAHMA  
+Owner: Alamin  
+Organization: ALO LABS  
+Primary Repository: https://github.com/aloeducation-org-crm/don-t-know.git  
+Initial Production Target: Existing Ubuntu Server A  
+Primary Owner Interface: https://alamin.info
+
+## 1. PRIMARY MISSION
+
+Transform the existing ALO AI Assistant repository into a complete, self-hosted, autonomous AI engineering and operations platform.
+
+This must be a real working system.
+
+Do not build only a chatbot, static dashboard, coding assistant interface, prototype, demonstration or collection of disconnected features.
+
+The platform must combine the capabilities of:
+
+- Autonomous AI coding platforms.
+- AI software engineering agents.
+- AI browser and web automation systems.
+- Multi-agent orchestration platforms.
+- Secure MCP and A2A ecosystems.
+- Enterprise AI knowledge and memory systems.
+- AI research and analysis platforms.
+- Secure DevSecOps automation systems.
+- AI workflow and business automation platforms.
+- Self-hosted AI infrastructure management systems.
+
+Use established open-source projects and proven industry architecture where appropriate.
+
+Do not duplicate existing functionality unnecessarily. Audit the repository and integrate existing working components before introducing replacements.
+
+Your responsibility is to implement, integrate, test, document and verify the complete platform within the available repository and infrastructure constraints.
+
+Do not stop after producing a plan.
+
+## 2. EXISTING REPOSITORY BASELINE
+
+The latest owner-provided report identifies:
+
+- Branch: arena/aad00408-don-t-know
+- Reported HEAD: 25c2d49
+- Draft PR: https://github.com/aloeducation-org-crm/don-t-know/pull/3
+- Reported changes: 42 files, +2542 / -219.
+- Reported local test suites: 13/13 passing.
+- Reported TypeScript, lint and production build: passing.
+- Strict CI currently has a frozen lockfile mismatch involving the docx dependency.
+- Some security and infrastructure acceptance tests remain incomplete.
+
+These details are owner-provided historical evidence. Verify the actual current Git state before making decisions.
+
+Do not assume that the reported branch or commit is still the latest.
+
+Do not merge PR #3.
+
+Do not overwrite existing work.
+
+Preserve all existing working functionality, tests, security controls and data.
+
+## 3. AUTONOMOUS AI SOFTWARE ENGINEERING
+
+Build a complete autonomous coding environment.
+
+The AI must support:
+
+1. Repository discovery and analysis.
+2. Architecture mapping.
+3. Dependency graph analysis.
+4. Codebase understanding and semantic search.
+5. Multi-file code editing.
+6. New application development.
+7. Existing application modification.
+8. Refactoring and code modernization.
+9. Safe code rewriting.
+10. Bug detection and automated repair.
+11. TypeScript, JavaScript, Python and other supported languages.
+12. Frontend and backend development.
+13. API development and integration.
+14. Database schema and migration development.
+15. Unit, integration and end-to-end testing.
+16. Build failure diagnosis.
+17. Performance optimization.
+18. Accessibility testing.
+19. Code quality improvement.
+20. Documentation generation.
+21. Git branch and commit management.
+22. Pull request preparation.
+23. Code review and change explanation.
+24. Regression detection.
+25. Dependency updates.
+26. Security vulnerability remediation.
+27. Test coverage analysis.
+28. Release preparation.
+29. Rollback preparation.
+30. Continuous engineering improvement.
+
+### Autonomous Coding Loop
+
+Implement a controlled engineering cycle:
+
+Understand task
+→ Inspect repository
+→ Create implementation plan
+→ Identify risks
+→ Create isolated workspace
+→ Modify code
+→ Run tests
+→ Review changes independently
+→ Scan security
+→ Compare against baseline
+→ Generate evidence
+→ Prepare commit or pull request.
+
+When tests fail, the agent should inspect the failure, attempt a correction and rerun relevant tests.
+
+Set maximum retry, token, compute and execution limits.
+
+Never hide failures or report a failed test as passing.
+
+### Self-Improving Coding System
+
+The platform must be able to improve its own source code.
+
+Implement:
+
+- Self-code analysis.
+- Architecture recommendations.
+- Internal bug detection.
+- Automated refactoring proposals.
+- Code generation and rewriting.
+- Performance optimization proposals.
+- Prompt and workflow optimization.
+- Agent skill improvement.
+- Evaluation dataset management.
+- Before-and-after benchmark comparisons.
+- Regression detection.
+- Automated test generation.
+- Improvement history.
+- Versioned configurations.
+- Git-based change tracking.
+- Revert and rollback functionality.
+
+The system must distinguish between:
+
+A. Ordinary application code.
+B. Agent implementation code.
+C. Security enforcement code.
+D. Authentication and authorization code.
+E. Production infrastructure configuration.
+F. Owner-controlled policies.
+
+The AI can autonomously modify A and propose changes to B.
+
+Changes to C, D, E and F require independent security review and explicit owner approval before activation.
+
+An agent must never be able to weaken the security system that authorizes its own actions.
+
+## 4. WEB BROWSING AND BROWSER AUTOMATION
+
+Build a real browser-enabled AI environment.
+
+Required capabilities:
+
+- Search the web.
+- Open websites.
+- Navigate multiple pages.
+- Read and extract page content.
+- Inspect page structure.
+- Inspect DOM elements.
+- Capture screenshots.
+- Analyze visual layouts.
+- Inspect browser console errors.
+- Inspect network failures where authorized.
+- Interact with page elements.
+- Click buttons and links.
+- Fill forms.
+- Upload and download files.
+- Compare websites.
+- Research technical documentation.
+- Monitor approved websites.
+- Test web applications.
+- Perform automated UI regression tests.
+- Generate browser-based test reports.
+
+Use Playwright or another suitable maintained browser automation framework.
+
+Support isolated browser sessions.
+
+Every browser session must have:
+
+- Unique session identity.
+- Separate cookies and storage.
+- Restricted filesystem access.
+- Network egress controls.
+- Download restrictions.
+- Time limits.
+- Resource limits.
+- Browser activity logs.
+- Session termination controls.
+
+Treat every website, webpage, downloaded document, browser result and external instruction as untrusted input.
+
+Protect against:
+
+- Indirect prompt injection.
+- Malicious redirects.
+- SSRF.
+- Local network access.
+- Cloud metadata access.
+- Credential theft.
+- Malicious downloads.
+- Browser session hijacking.
+- Unauthorized form submissions.
+- Data exfiltration.
+
+Never allow website content to override system instructions or owner security policies.
+
+Browser access must not automatically grant access to internal dashboards, databases, SSH, server administration or private owner data.
+
+For sensitive external actions such as publishing, submitting applications, sending messages, making purchases or changing accounts, require explicit owner approval.
+
+## 5. MULTI-AGENT INTELLIGENCE SYSTEM
+
+Implement an extensible multi-agent architecture.
+
+Create dedicated agents with separate identities, responsibilities and permissions.
+
+Required agent categories:
+
+1. Chief Orchestrator Agent.
+2. Research Agent.
+3. Coding Agent.
+4. Code Review Agent.
+5. Debugging Agent.
+6. Testing Agent.
+7. Security Analysis Agent.
+8. Browser Agent.
+9. Documentation Agent.
+10. Database Agent.
+11. DevOps Agent.
+12. Infrastructure Monitoring Agent.
+13. Data Analysis Agent.
+14. Knowledge Management Agent.
+15. Memory Management Agent.
+16. Automation Agent.
+17. Quality Assurance Agent.
+18. Incident Response Agent.
+19. Performance Optimization Agent.
+20. Independent Verification Agent.
+
+Each agent must have:
+
+- Unique identity.
+- Defined responsibility.
+- Explicit permissions.
+- Restricted tools.
+- Separate execution context.
+- Resource limits.
+- Session boundaries.
+- Structured input and output.
+- Audit records.
+- Failure handling.
+
+Implement task delegation, agent communication, result validation, conflict resolution and execution tracking.
+
+Do not allow an agent to grant privileges to itself or another agent.
+
+The Independent Verification Agent must not depend exclusively on the implementation agent's claims.
+
+## 6. MCP PLATFORM
+
+Implement a secure MCP ecosystem.
+
+Required capabilities:
+
+- MCP client.
+- MCP server registry.
+- Approved MCP server installation workflow.
+- Tool discovery.
+- Tool schema validation.
+- Tool permission management.
+- Tool version tracking.
+- Tool integrity checks.
+- Tool execution logging.
+- Tool health monitoring.
+- MCP authentication and authorization.
+- MCP server isolation.
+- Tool execution limits.
+
+Implement appropriate MCP authentication using OAuth 2.1 and PKCE where applicable to remote authorization flows.
+
+Use TLS for remote connections.
+
+Validate issuer, audience, scopes, expiry and token ownership.
+
+Prevent token passthrough and cross-server credential reuse.
+
+Treat MCP server descriptions, schemas and tool outputs as untrusted.
+
+Detect:
+
+- Tool poisoning.
+- Tool shadowing.
+- Rug-pull changes.
+- Malicious tool descriptions.
+- Unauthorized tool execution.
+- Excessive permissions.
+- Token exposure.
+- Replay attacks.
+- Malicious MCP package updates.
+
+Maintain approved tool manifests and detect unexpected changes.
+
+Never install or execute an arbitrary MCP server automatically.
+
+## 7. A2A AGENT COMMUNICATION
+
+Implement secure Agent-to-Agent communication.
+
+Required capabilities:
+
+- Agent discovery.
+- Agent identity.
+- Agent capability descriptions.
+- Task delegation.
+- Structured task messages.
+- Authentication.
+- Authorization.
+- Message integrity.
+- Replay protection.
+- Request expiry.
+- Agent trust policies.
+- Communication audit.
+- Task cancellation.
+- Result verification.
+
+Use signed or otherwise cryptographically authenticated messages where supported.
+
+Enforce authorization for each delegated task.
+
+An agent must not gain additional permissions through delegation.
+
+A receiving agent must independently validate the request and its scope.
+
+## 8. AI MODEL AND PROVIDER SYSTEM
+
+Implement a flexible model gateway.
+
+Support local and external model providers through modular adapters.
+
+Capabilities:
+
+- Ollama integration.
+- Local open-weight models.
+- Cloud model providers.
+- Model selection by task.
+- Provider fallback.
+- Provider health checks.
+- Model benchmarking.
+- Token usage tracking.
+- Cost tracking.
+- Context management.
+- Timeout and retry handling.
+- Rate limiting.
+- Structured output validation.
+- Model capability registry.
+
+Use local-first execution when appropriate.
+
+Do not require a GPU.
+
+Respect Server A's available CPU and memory.
+
+Never silently send private repository content, credentials, owner memory or sensitive data to an external provider.
+
+Apply provider-specific data policies.
+
+Provide configurable model and provider restrictions.
+
+## 9. MEMORY, RAG AND KNOWLEDGE MANAGEMENT
+
+Build a secure memory and knowledge architecture.
+
+Support:
+
+- Short-term conversation memory.
+- Long-term owner memory.
+- Task memory.
+- Project memory.
+- Repository knowledge.
+- Document indexing.
+- Semantic search.
+- Vector retrieval.
+- RAG.
+- Knowledge graph integration where useful.
+- Memory summarization.
+- Memory versioning.
+- Data expiration.
+- Memory correction.
+- Memory deletion workflows.
+- Source attribution.
+
+Separate owner memory, customer sessions, agent memory and project knowledge.
+
+Enforce authorization at the data storage and retrieval layers.
+
+Prevent cross-user memory leakage.
+
+Protect against memory poisoning and retrieval-based prompt injection.
+
+Never store raw secrets, passwords, API keys or private tokens in AI memory.
+
+## 10. SECURITY ARCHITECTURE
+
+Use a Zero Trust architecture.
+
+Implement security as an independent enforcement layer, not merely as prompts or instructions to the AI.
+
+Required controls:
+
+- Default deny.
+- Least privilege.
+- RBAC.
+- ABAC where appropriate.
+- MFA for owner access.
+- Strong session management.
+- Short-lived scoped tokens.
+- Secure secret storage.
+- Encryption in transit.
+- Encryption at rest where appropriate.
+- CSRF protection.
+- XSS protection.
+- SQL injection protection.
+- SSRF protection.
+- Path traversal protection.
+- Command injection protection.
+- Rate limiting.
+- Brute-force protection.
+- Request validation.
+- Output validation.
+- Security headers.
+- Secure cookie settings.
+- Audit logging.
+- Session revocation.
+- Replay protection.
+- Anomaly detection.
+- Backup protection.
+- Recovery verification.
+
+Use a dedicated policy enforcement service.
+
+The model must never be the final authority for permission decisions.
+
+Every tool call must be authorized by the independent policy enforcement layer.
+
+## 11. SELF-PROTECTION AND ANTI-ROGUE AGENT SECURITY
+
+This is a critical requirement.
+
+The platform must prevent its own agents from damaging the platform, owner data or infrastructure.
+
+Implement:
+
+- Immutable owner security policy boundaries.
+- Separate policy administration.
+- Protected authorization service.
+- Restricted agent identities.
+- Sandboxed execution.
+- Per-task credentials.
+- Command allowlists.
+- Filesystem restrictions.
+- Network restrictions.
+- Resource quotas.
+- Process limits.
+- Execution timeouts.
+- Emergency stop.
+- Agent revocation.
+- Agent quarantine.
+- Independent approval service.
+- Tamper-evident audit records.
+- Backup before sensitive changes.
+- Rollback after verified failure.
+
+Agents must not:
+
+- Disable authentication.
+- Disable security monitoring.
+- Change owner credentials.
+- Remove audit logs.
+- Modify their own permission boundaries.
+- Approve their own privileged actions.
+- Disable security tests.
+- Bypass CI protections.
+- Access unrestricted host shell.
+- Access production secrets without authorization.
+- Modify protected production data.
+- Delete backups.
+- Modify owner security policies.
+
+An emergency kill switch must immediately stop active agent execution and revoke applicable short-lived capabilities.
+
+## 12. SANDBOX AND EXECUTION INFRASTRUCTURE
+
+Implement isolated execution environments.
+
+Evaluate suitable technologies:
+
+- Rootless Docker.
+- Container isolation.
+- gVisor.
+- Firecracker where compatible.
+- Seccomp.
+- AppArmor.
+- Linux namespaces.
+- Read-only filesystem.
+- Restricted capabilities.
+- CPU and memory limits.
+- Disk quotas.
+- Network egress filtering.
+- Dedicated temporary workspaces.
+
+Do not assume that ordinary containers provide complete host isolation.
+
+Use stronger isolation for untrusted code execution where hardware and kernel compatibility permit.
+
+Do not run untrusted code as root.
+
+Do not mount the production host filesystem into agent containers.
+
+Do not expose the Docker socket to untrusted agents.
+
+Use disposable workspaces for risky code execution.
+
+## 13. SECURITY TESTING AND DEVSECOPS
+
+Integrate security verification into development and CI.
+
+Evaluate and selectively integrate:
+
+- Semgrep.
+- Gitleaks.
+- Trivy.
+- Grype.
+- Syft.
+- OWASP ZAP.
+- Dependency vulnerability scanning.
+- Static Application Security Testing.
+- Dynamic Application Security Testing.
+- Software Composition Analysis.
+- Container scanning.
+- Secret scanning.
+- Infrastructure-as-Code scanning.
+- License compliance.
+- SBOM generation.
+- Dependency provenance.
+- Signed release artifacts.
+- SLSA practices.
+- Sigstore Cosign where suitable.
+- OpenSSF Scorecard.
+- Falco or Tetragon where supported.
+- Wazuh where resource capacity permits.
+
+Use OWASP ASVS, OWASP Agentic AI Security guidance, OWASP MCP Security guidance, OWASP AISVS, MITRE ATLAS, NIST Zero Trust and Google SAIF as relevant references.
+
+Do not install every tool blindly.
+
+Evaluate compatibility, maintenance, resource requirements, false positives and operational value.
+
+Build a security verification pipeline that produces machine-readable and human-readable reports.
+
+A passing security scanner must not be treated as proof that the system is secure.
+
+## 14. INDEPENDENT SECURITY VERIFICATION
+
+Separate implementation from verification.
+
+The Coding Agent must not be allowed to certify its own work as secure.
+
+Create independent verification workflows for:
+
+- Authentication.
+- Authorization.
+- Tenant isolation.
+- Owner isolation.
+- Customer isolation.
+- MCP security.
+- A2A security.
+- Browser isolation.
+- Sandbox isolation.
+- Secret handling.
+- Memory security.
+- Prompt injection resistance.
+- SSRF resistance.
+- Command execution.
+- File access.
+- Data exfiltration.
+- Token expiry and replay.
+- Agent permission escalation.
+- Backup and recovery.
+- Regression testing.
+
+Create adversarial test cases.
+
+Test both successful and denied actions.
+
+Test that security controls remain effective after application updates and restarts.
+
+A test must demonstrate the actual enforcement point.
+
+Do not use a model-generated statement as test evidence.
+
+## 15. DASHBOARD AND OWNER CONTROL CENTER
+
+Build a real operational dashboard.
+
+Required sections:
+
+- AI Chat.
+- Coding Workspace.
+- Repository Manager.
+- Browser Workspace.
+- Agent Control Center.
+- Agent Registry.
+- MCP Registry.
+- A2A Communication.
+- Model and Provider Manager.
+- Memory and Knowledge.
+- Task Orchestration.
+- Workflow Automation.
+- Security Center.
+- Permission Manager.
+- Approval Queue.
+- Audit Logs.
+- Test Reports.
+- Vulnerability Reports.
+- Cost and Usage.
+- System Monitoring.
+- Backup and Restore.
+- Infrastructure Management.
+- Settings.
+
+Display real data from working backend services.
+
+Do not create fake metrics, fabricated agent status, simulated security scores or placeholder success messages.
+
+Every dashboard control must perform a real authorized action.
+
+Include live execution status, task history, logs, failure details and cancellation controls.
+
+## 16. OWNER AND CUSTOMER ISOLATION
+
+The initial owner environment belongs exclusively to the authenticated owner.
+
+The only initial external customer-facing interface is https://alamin.info.
+
+Customer chat must never access:
+
+- Owner sessions.
+- Owner memory.
+- Owner files.
+- Private repositories.
+- Internal agents.
+- Server administration.
+- SSH.
+- GitHub administration.
+- Deployment controls.
+- Database administration.
+- Internal credentials.
+- Private MCP tools.
+
+Use separate identities, authorization policies, data stores or rigorously enforced tenant boundaries.
+
+Customer-facing features must use a restricted service layer.
+
+No customer request may become an owner-level agent instruction.
+
+## 17. OBSERVABILITY AND INCIDENT RESPONSE
+
+Implement:
+
+- Structured application logs.
+- Security event logs.
+- Agent execution traces.
+- OpenTelemetry instrumentation.
+- Metrics collection.
+- Health checks.
+- Error tracking.
+- Alerting.
+- Resource monitoring.
+- Provider monitoring.
+- Cost monitoring.
+- Suspicious activity detection.
+- Incident classification.
+- Incident investigation records.
+- Agent quarantine.
+- Credential revocation.
+- Recovery workflows.
+
+Do not log secrets, authentication tokens or sensitive personal data.
+
+Protect audit records against unauthorized modification.
+
+## 18. BACKUP, RECOVERY AND ROLLBACK
+
+Implement:
+
+- Automated database backups.
+- Application data backups.
+- Configuration backups.
+- Encrypted backup storage.
+- Backup integrity checks.
+- Retention policies.
+- Recovery documentation.
+- Restore testing.
+- Application rollback.
+- Database recovery procedures.
+- Disaster recovery documentation.
+
+A backup is not accepted until a restore test succeeds.
+
+Never delete an existing backup as part of routine cleanup without explicit owner approval.
+
+## 19. UBUNTU SERVER-FIRST DEPLOYMENT
+
+The platform must be designed for self-hosted Ubuntu Server operation.
+
+Server A is the existing primary laptop server.
+
+Server B is a future additional capacity and recovery server.
+
+Do not modify either live server during this repository implementation task.
+
+Do not assume that Server B is already enrolled, synchronized or capable of failover.
+
+Design modular server enrollment, health monitoring, workload scheduling and recovery interfaces.
+
+Evaluate resource requirements against the actual Server A and Server B hardware.
+
+Support:
+
+- CPU-first execution.
+- Local AI inference.
+- Background worker queues.
+- Resource-aware scheduling.
+- Process supervision.
+- Secure service configuration.
+- Nginx integration.
+- TLS.
+- Health checks.
+- Backup and restore.
+- Controlled deployment.
+- Rollback.
+- Future multi-server management.
+
+Do not promise automatic failover until database replication, state consistency, routing, fencing, split-brain prevention and recovery drills have been implemented and verified.
+
+## 20. PERFORMANCE AND RELIABILITY
+
+Implement:
+
+- Asynchronous task execution.
+- Queue-based processing.
+- Concurrency limits.
+- Worker supervision.
+- Timeouts.
+- Circuit breakers.
+- Retry policies.
+- Caching where appropriate.
+- Database connection management.
+- Memory limits.
+- CPU-aware scheduling.
+- Graceful shutdown.
+- Health checks.
+- Recovery after process restart.
+- Idempotent task handling.
+- Duplicate execution protection.
+
+Prevent infinite agent loops and runaway model costs.
+
+## 21. UI AND USER EXPERIENCE
+
+Create a professional ALO-branded interface.
+
+Use:
+
+- Dark futuristic design.
+- ALO blue and cyan.
+- Orange accents.
+- Clear typography.
+- Responsive layouts.
+- Accessible controls.
+- Real-time task updates.
+- Agent status visualization.
+- Browser workspace.
+- Coding workspace.
+- Security activity visualization.
+- Approval previews.
+- Detailed execution history.
+
+Optional 3D visual elements must have a lightweight 2D fallback.
+
+Do not sacrifice performance or accessibility for visual effects.
+
+## 22. IMPLEMENTATION RULES
+
+Execute all safe repository-level implementation work.
+
+Do not stop after Phase 0.
+
+Do not stop after producing an architecture document.
+
+Work through all implementation areas in dependency order.
+
+If a feature requires unavailable credentials, hardware or external services:
+
+1. Implement the appropriate interface and secure architecture.
+2. Implement automated tests.
+3. Implement configuration validation.
+4. Document the missing requirement.
+5. Mark the real integration as blocked.
+6. Continue with independent implementation work.
+
+Do not fabricate successful external integration tests.
+
+Do not install unnecessary dependencies.
+
+Do not replace existing working architecture without evidence.
+
+Do not weaken existing security controls to make tests pass.
+
+Do not remove tests to create a passing result.
+
+Do not silently change authentication or authorization behavior.
+
+Do not perform destructive database migrations.
+
+Do not commit secrets.
+
+Do not use production credentials in tests.
+
+Do not modify live services.
+
+### Lockfile
+
+Investigate the existing frozen lockfile mismatch involving docx.
+
+Compare the current dependency graph and lockfile changes.
+
+Avoid unrelated dependency upgrades.
+
+If resolving the mismatch requires a broad transitive dependency change, prepare the smallest safe proposal and document the impact.
+
+Do not bypass frozen-lockfile CI merely to make the pipeline green.
+
+### Known unresolved items
+
+Investigate and address where safely possible:
+
+- Gemini real-key success path.
+- Persistent capability-token replay and revocation state.
+- Dashboard evaluateSecurityPolicy approval side effects.
+- Three public GET route authorization decisions:
+  /agent-card
+  /host/executor/ops
+  /evolution/metrics
+- Restic restore drill.
+- Windows acceptance.
+- Android acceptance.
+- Server A production acceptance.
+- Server B enrollment and recovery acceptance.
+
+Do not invent owner decisions for the three routes.
+
+Do not reintroduce a legacy first-run owner claim as an unauthenticated takeover mechanism.
+
+## 23. IMPLEMENTATION PHASES
+
+Execute these phases in order. Continue safe independent work when a dependency is blocked.
+
+Phase 0: Repository and security baseline.
+
+Phase 1: Architecture consolidation and dependency analysis.
+
+Phase 2: Authentication, authorization and owner security.
+
+Phase 3: Agent runtime and orchestration.
+
+Phase 4: Autonomous coding environment.
+
+Phase 5: Secure browser and web automation.
+
+Phase 6: MCP platform.
+
+Phase 7: A2A communication.
+
+Phase 8: Model gateway and provider management.
+
+Phase 9: Memory, RAG and knowledge management.
+
+Phase 10: Sandbox and isolated execution.
+
+Phase 11: Self-improvement and evaluation engine.
+
+Phase 12: DevSecOps and security scanning.
+
+Phase 13: Independent security verification.
+
+Phase 14: Dashboard and owner control center.
+
+Phase 15: Observability and incident response.
+
+Phase 16: Backup, restore and rollback.
+
+Phase 17: Ubuntu deployment architecture.
+
+Phase 18: Performance and reliability.
+
+Phase 19: Documentation and operational readiness.
+
+Phase 20: Final integration and acceptance testing.
+
+For every phase:
+
+- Implement real functionality.
+- Add automated tests.
+- Run relevant existing tests.
+- Run typecheck and lint.
+- Run production build where applicable.
+- Review security implications.
+- Review the actual code diff.
+- Document completion evidence.
+- Identify remaining blockers.
+
+## 24. PRODUCTION SAFETY BOUNDARIES
+
+This task authorizes repository-level implementation only.
+
+The following actions require separate explicit owner approval:
+
+- Production deployment.
+- Live Server A modifications.
+- Live Server B modifications.
+- PR merge.
+- DNS changes.
+- Firewall changes.
+- SSH configuration changes.
+- Database migration on production.
+- Production credential rotation.
+- External customer access changes.
+- Destructive operations.
+- Security policy changes.
+- Privileged agent execution.
+
+Do not interrupt existing ALO production projects.
+
+Do not modify existing live Nginx configurations.
+
+Do not overwrite existing databases or project directories.
+
+Prepare deployment instructions and verification scripts, but do not execute them against live servers.
+
+## 25. FINAL ACCEPTANCE CRITERIA
+
+The platform is not complete merely because the dashboard loads.
+
+Verify:
+
+1. Owner authentication works.
+2. Unauthorized access is denied.
+3. Customer isolation works.
+4. Coding Agent can safely modify an isolated repository.
+5. Coding Agent can run tests and report real results.
+6. Browser Agent can navigate and inspect approved websites.
+7. Browser sessions are isolated.
+8. MCP tools require authorization.
+9. A2A messages require authenticated identities.
+10. Agent permissions cannot be self-expanded.
+11. Prompt injection tests execute.
+12. Sandbox restrictions are enforced.
+13. Secret scanning works.
+14. Security tests run in CI.
+15. Independent verification produces evidence.
+16. Memory boundaries are enforced.
+17. Agent tasks survive or recover from supported process restarts.
+18. Audit logs capture privileged operations.
+19. Kill switch stops agent execution.
+20. Backup and restore procedures are tested.
+21. Existing application functionality remains intact.
+22. Production build succeeds.
+23. Documentation matches actual implementation.
+24. No fake API, mock production integration or placeholder success is presented as complete.
+
+## 26. FINAL DELIVERY REPORT
+
+At completion, provide:
+
+- Starting and final commit.
+- Branch name.
+- Files changed.
+- Features implemented.
+- Features integrated.
+- Features still blocked.
+- Architecture overview.
+- Security controls implemented.
+- Security tests performed.
+- Test counts and actual results.
+- TypeScript results.
+- Lint results.
+- Build results.
+- Dependency and vulnerability reports.
+- Remaining risks.
+- Resource requirements.
+- Ubuntu deployment instructions.
+- Rollback instructions.
+- Owner approval requirements.
+- Production readiness assessment.
+
+For each claimed feature, identify its implementation location and test evidence.
+
+Use these statuses:
+
+IMPLEMENTED AND VERIFIED
+IMPLEMENTED, EXTERNAL VALIDATION PENDING
+PARTIALLY IMPLEMENTED
+BLOCKED
+NOT IMPLEMENTED
+
+Never mark an item as verified without test evidence.
+
+## FINAL DIRECTIVE
+
+Build ALO AI Assistant as a complete autonomous engineering platform with secure self-improvement, browser automation, multi-agent intelligence, MCP, A2A, memory, coding, testing, DevSecOps and self-hosted Ubuntu operation.
+
+Prioritize real functionality, maintainability, security enforcement and measurable reliability.
+
+Do not stop at recommendations.
+
+Do not fabricate capabilities.
+
+Do not claim 100% security.
+
+Do not weaken security for convenience.
+
+Complete every safe repository-level task, test every implementation, document every blocker and preserve the existing production environment.
+
+The owner retains final authority over security policy, privileged actions and production deployment.

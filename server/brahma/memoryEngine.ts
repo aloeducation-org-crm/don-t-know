@@ -120,16 +120,21 @@ export function addMemory(input: AddMemoryInput): { item: BrahmaMemory; deduped:
 }
 
 export function listMemories(type?: MemoryType, query = ''): BrahmaMemory[] {
-  prune();
-  const q = query.toLowerCase();
-  return items.filter((m) => (!type || m.type === type) && (!q || `${m.key} ${m.value}`.toLowerCase().includes(q)));
+  return withMemoryLock(() => {
+    prune();
+    const q = query.toLowerCase();
+    return items.filter((m) => (!type || m.type === type) && (!q || `${m.key} ${m.value}`.toLowerCase().includes(q)));
+  }, false);
 }
 
 export function getMemory(id: string): BrahmaMemory | undefined { prune(); return items.find((m) => m.id === id); }
 
 export function deleteMemory(id: string): boolean {
-  const before = items.length; items = items.filter((m) => m.id !== id); persist();
-  return items.length < before;
+  return withMemoryLock(() => {
+    const before = items.length;
+    items = items.filter((m) => m.id !== id);
+    return items.length < before;
+  }, true);
 }
 
 /** Legacy prompt helper: approved, active records only. New code should use retrieveMemories(). */
@@ -139,9 +144,6 @@ export function memoryContext(type: MemoryType, limit = 8): string {
 }
 
 export function updateMemory(id: string, value: string): { ok: boolean; item?: BrahmaMemory; error?: string } {
-  prune();
-  const item = items.find((m) => m.id === id);
-  if (!item) return { ok: false, error: 'Memory not found.' };
   const v = value.trim().slice(0, 2000);
   if (!v) return { ok: false, error: 'Value required.' };
   if (looksLikeCredential(v)) return { ok: false, error: 'Refused: value looks like a credential. Secrets belong in the vault/env, not memory.' };
@@ -164,8 +166,10 @@ export function setMemoryApproval(id: string, decision: 'approved' | 'rejected',
 }
 
 export function exportMemories(): { exportedAt: string; count: number; memories: BrahmaMemory[] } {
-  prune();
-  return { exportedAt: new Date().toISOString(), count: items.length, memories: items };
+  return withMemoryLock(() => {
+    prune();
+    return { exportedAt: new Date().toISOString(), count: items.length, memories: items.map((m) => ({ ...m })) };
+  }, false);
 }
 
 export function importMemories(incoming: BrahmaMemory[], source = 'import'): { added: number; deduped: number; rejectedSecrets: number } {
@@ -182,10 +186,12 @@ export function importMemories(incoming: BrahmaMemory[], source = 'import'): { a
 }
 
 export function memoryStats() {
-  prune();
-  const byType: Record<string, number> = {};
-  for (const m of items) byType[m.type] = (byType[m.type] || 0) + 1;
-  return { total: items.length, byType };
+  return withMemoryLock(() => {
+    prune();
+    const byType: Record<string, number> = {};
+    for (const m of items) byType[m.type] = (byType[m.type] || 0) + 1;
+    return { total: items.length, byType, file: FILE };
+  }, false);
 }
 
 // ---------------------------------------------------------------- Pass 4 --

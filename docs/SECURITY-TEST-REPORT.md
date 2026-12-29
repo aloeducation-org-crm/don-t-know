@@ -27,3 +27,19 @@ Live HTTP (token mode): readiness owner-ok/guest-401, spotify status honest + ca
 Dependency audit (2026-12-28): `npm audit` → 5 vulnerabilities (1 moderate, 4 high, 0 critical): `uuid` (moderate, via exceljs), `unzipper` Zip-Slip (high, via exceljs), `image-size` parser DoS ×2 (high, via pptxgenjs). All available fixes are BREAKING majors (`exceljs@1.7.0`, `pptxgenjs@4.0.0`) — `npm audit fix --force` was NOT run (would regress Document Studio). Non-force fix changes nothing. Remediation plan (separate owner-approved change): (1) evaluate pptxgenjs 4.x API migration + full document regression run; (2) for exceljs, track upstream/unzipper patch release or isolate XLSX extraction (already: 8MB cap, in-memory load, generated-file validation) — extraction of untrusted XLSX remains the exposure to watch; (3) re-audit after upgrade. Until then: PARTIAL (known, bounded, documented — not hidden).
 
 Command Matrix unchanged and re-verified by baseline suites (21 security checks incl. injection/credential-deny/orchestrator paths).
+
+## Autonomous AI Engineering Platform — Security Results (2026-12-29)
+
+- New suite `tests/brahma-autonomous.test.ts` (**10 passed, 0 failed**):
+  - Persistent capability-token consumption and revocation verified written to `brahma-store.json` on disk (survives restart until `exp`).
+  - Emergency Kill Switch halts `executeCommand`, `runAgentTask`, `sendA2aTask`, `authorizeMcpInvocation`, and `createBrowserSession`.
+  - Agent Quarantine blocks execution and A2A sender/receiver delegation.
+  - MCP security: guest and remote non-TLS (`http://`) endpoints refused; poisoning/shadowing quarantined and unapprovable; SHA-256 manifest rug-pull auto-quarantines server and blocks invocation; scope check enforced.
+  - A2A bus: exactly 20 platform agents; HMAC-SHA256 tamper detection, persistent nonce replay refusal, and no-privilege-escalation enforcement verified.
+  - Browser policy: honest runtime reporting (`playwrightInstalled: false`), private/loopback/metadata IP blocking (`169.254.169.254`, `127.0.0.1`, RFC1918, `::1`, `file://`), executable download blocking, indirect prompt-injection blocking, and approval gating for sensitive actions (`publish`, `submit_form`, `send_message`, `purchase`, `account_change`).
+  - Code Tier Classifier (`A`–`F`): Tier `A` allowed in isolated workspace; Tier `B` requires review; Tiers `C`/`D`/`E`/`F` blocked from autonomous edits. All 4 new security modules added to `evolution.ts` `BANNED_EXACT`.
+  - Deterministic Independent Verification (`IV-01`–`IV-10`): **10/10 PASS** (unit and live `POST /api/brahma/verify/independent`).
+- Frontend token storage hardened: `src/services/BrahmaClient.ts` now holds `ownerSessionToken` strictly in JS memory (never `localStorage`/`sessionStorage`).
+- Left unchanged pending owner decision: `GET /api/brahma/agent-card`, `GET /api/brahma/host/executor/ops`, `GET /api/brahma/evolution/metrics`.
+- Full test suite status: **344 passed, 5 failed** (all 5 failures in `test:brahma:extensions` are missing Tesseract OCR tessdata `eng`/`ben` in `/app/applet/data/ocr-data`; `test:brahma:production` reports `restic real drill: BLOCKED` pending env vars).
+

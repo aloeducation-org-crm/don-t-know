@@ -32,8 +32,8 @@ async function j<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
   return data as T;
 }
-export function setBrahmaToken(t: string) { try { t ? localStorage.setItem('brahma-owner-token', t) : localStorage.removeItem('brahma-owner-token'); } catch { /* private mode */ } }
-export function getBrahmaToken(): string { return token(); }
+export function setBrahmaToken(t: string) { ownerSessionToken = String(t || '').trim(); }
+export function getBrahmaToken(): string { return ownerSessionToken; }
 
 export const brahmaStatus = () => j<BrahmaStatus>('/api/brahma/status', { headers: headers() });
 export const brahmaCatalog = () => j<{ modules: Array<{ n: number; name: string; phase: number; status: string; note: string }>; securityLayers: string[]; roadmap: Array<{ phase: number; name: string; items: string }>; agents: Array<{ id: string; name: string; role: string; tools: string[] }> }>('/api/brahma/catalog');

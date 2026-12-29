@@ -108,3 +108,18 @@ Movement (all inside the no-root / gateway-first constitution):
 - **A2A agent card** — PASS (discovery only; declares gateway mediation; zero secrets).
 
 Honesty notes: server type-check uses baseline-diff because 29 pre-existing server type-error keys exist (default tsconfig covers src/ only) — disclosed in docs/SELF-EVOLUTION.md, zero contributed by this pass, never described as "clean". Cognition/Anthropic/A2A reference pages were owner-supplied; sandbox fetch of the Cognition page failed and no content is fabricated from it — only the bounded-parallelism design choice is honoured. No root access granted, no deploy/failover performed, no prior PASS regressed.
+
+## Addendum — Autonomous AI Engineering Platform Controls (2026-12-29)
+
+Honest workspace disclosure: no `.git` repository exists in this workspace (not linked to `aloeducation-org-crm/don-t-know`, branch `arena/aad00408-don-t-know`, commit `25c2d49`, or PR #3). `bun install --frozen-lockfile --dry-run` passes cleanly (`docx: ^9.21.0` matches `bun.lock`). No live Server A/B deployment, merge, or secret commit was performed.
+
+Implemented & live-verified:
+- Persistent capability-token replay/revocation state (`data/brahma-store.json`), Emergency Kill Switch, and per-agent Quarantine.
+- Secure MCP Platform Registry (`mcpPlatform.ts`), 20-Agent Signed A2A Bus (`a2aBus.ts`), Isolated Browser Policy Manager (`browserSessions.ts`), and Code Tier Classifier `A`–`F` + 10 deterministic Independent Verification checks (`engineeringControls.ts`), all locked in `evolution.ts` `BANNED_EXACT`.
+- Removed stale `src/ui/BrahmaDashboardView.ts`, migrated `src/index.ts` voice handlers to canonical `BrahmaClient.ts` (dry-run policy checks + canonical `brahmaHealth`/`brahmaAudit` + kill-switch/verify shortcuts), kept owner token in JS memory only, and wired 6 new Owner Control Center cards into `src/ui/BrahmaView.ts`.
+- Three public GET routes left auth-unchanged awaiting owner decision: `GET /api/brahma/agent-card`, `GET /api/brahma/host/executor/ops`, `GET /api/brahma/evolution/metrics`.
+
+Exact verification: `npm run lint` (`tsc --noEmit`) PASS (0 errors); Vite production build PASS; **344 passed, 5 failed** across all 9 Brahma suites (`autonomous` 10/10, `security` 21/21, `integration` 16/16, `gaps` 36/36, `production` 63/63, `evolution` 62/62, `master` 54/54, `rag` 47/47, `extensions` 35/40 — 5 OCR tessdata failures). Live `POST /api/brahma/verify/independent` returned 10/10 PASS.
+
+Remaining external blockers: OCR tessdata (`eng`/`ben`), Restic drill env vars, Playwright/Chromium binary, live Server A/B access & deployment approval, Windows/Android SDK+device builds, Ollama/voice models, Spotify/Home Assistant credentials, and owner decision on the 3 public GET routes.
+

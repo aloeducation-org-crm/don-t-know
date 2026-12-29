@@ -6,6 +6,12 @@ import {
   brahmaEvolutionReact, brahmaEvolutionPlan, brahmaSelfEditPropose, brahmaSelfEditProposals, brahmaSelfEditApply, brahmaSelfEditReject, brahmaPrivilegeRequest, brahmaPrivilegeRequests, brahmaPrivilegeExecute, brahmaEvolutionLessons, brahmaAgentCard,
   brahmaEvolutionMetrics, brahmaKnowledgeList, brahmaKnowledgeIngest, brahmaKnowledgeSearch, brahmaKnowledgeDelete, brahmaHostExecutorOps,
   brahmaRagStats, brahmaRagSearch, brahmaRagAnswer, brahmaRagIngest, brahmaRagJobs, brahmaRagRetry,
+  brahmaTokenStats, brahmaKillSwitchState, brahmaKillSwitchActivate, brahmaKillSwitchDeactivate, brahmaQuarantineAgent, brahmaUnquarantineAgent,
+  brahmaMcpServers, brahmaMcpRevoke, brahmaPlatformAgents, brahmaA2aMessages, brahmaA2aSend,
+  brahmaBrowserRuntime, brahmaBrowserSessions, brahmaBrowserCreate, brahmaBrowserCheckUrl,
+  brahmaClassifyTier, brahmaRunIndependentVerify,
+  brahmaBrainOverview, brahmaEduStudents, brahmaEduAddStudent, brahmaEduGuidance,
+  brahmaCustomAgents, brahmaCreateCustomAgent, brahmaWorkflows, brahmaTriggerWorkflow,
   getBrahmaToken, setBrahmaToken,
   type BrahmaExecution,
 } from '../services/BrahmaClient.ts';
@@ -36,12 +42,12 @@ export function renderBrahmaView(container: HTMLElement, cb: BrahmaViewCallbacks
   // 1 Status + mode + token
   {
     const c = makeCard('🛡️', 'Security Gateway Status', 'Zero-Trust Shield · 20 layers · RBAC/ABAC · capability tokens');
-    const o = out(); const tok = input('BRAHMA_OWNER_TOKEN (optional, stored locally only)');
+    const o = out(); const tok = input('BRAHMA_OWNER_TOKEN (in-memory only, cleared on reload)');
     tok.value = getBrahmaToken(); tok.type = 'password';
     const save = btn('Save token'); const refresh = btn('Refresh', true);
     const modes = row();
-    const load = async () => { try { const s = await brahmaStatus(); o.textContent = `Role: ${s.identity?.role ?? '—'} (${s.identity?.source ?? ''})\nAuth: ${s.authMode}${s.tokenConfigured ? ' (token set)' : ' — DEV OPEN: set BRAHMA_OWNER_TOKEN on Ubuntu!'}\nHealth: ${s.health?.status} · RAM ${s.health?.memUsedPct}% · mode ${s.health?.mode}\nPending approvals: ${s.approvals?.pending ?? 0} · Modules 25 · Layers 20 · Agents 9 (8 specialists + orchestrator)`; } catch (e) { o.textContent = err(e); } };
-    save.addEventListener('click', () => { setBrahmaToken(tok.value.trim()); cb.onToast('Brahma token saved locally'); void load(); });
+    const load = async () => { try { const s = await brahmaStatus(); o.textContent = `Role: ${s.identity?.role ?? '—'} (${s.identity?.source ?? ''})\nAuth: ${s.authMode}${s.tokenConfigured ? ' (token set)' : ' — DEV OPEN: set BRAHMA_OWNER_TOKEN on Ubuntu!'}\nHealth: ${s.health?.status} · RAM ${s.health?.memUsedPct}% · mode ${s.health?.mode}\nPending approvals: ${s.approvals?.pending ?? 0} · Modules 25 · Layers 20 · Core Agents 9 · Platform Registry 20`; } catch (e) { o.textContent = err(e); } };
+    save.addEventListener('click', () => { setBrahmaToken(tok.value.trim()); cb.onToast('Brahma token held in session memory'); void load(); });
     refresh.addEventListener('click', () => void load());
     for (const m of ['eco', 'standard', 'intensive']) { const b = btn(`Mode: ${m}`); b.addEventListener('click', async () => { try { await brahmaSetMode(m); cb.onToast(`Mode → ${m}`); void load(); } catch (e) { o.textContent = err(e); } }); modes.appendChild(b); }
     c.append(tok, row(), o, modes); save.classList.add('bh-btn'); const r2 = row(); r2.append(save, refresh); c.append(r2); void load();
@@ -329,6 +335,274 @@ export function renderBrahmaView(container: HTMLElement, cb: BrahmaViewCallbacks
     const r2 = row(); r2.append(titleIn, textIn, ingestBtn);
     const r3 = row(); r3.append(jobsBtn, statsBtn, retryIn, retryBtn);
     c.append(r1, r2, r3, o);
+  }
+
+  // 9 Emergency Kill Switch, Agent Quarantine & Persistent Token State
+  {
+    const c = makeCard('🛑', 'Emergency Kill Switch · Quarantine · Token Store', 'Global halt for agents, A2A, MCP & browser · persistent replay/revocation state');
+    const o = out();
+    const reasonIn = input('Kill switch / quarantine reason');
+    const killBtn = btn('Activate Kill Switch', true);
+    const resumeBtn = btn('Deactivate');
+    const agentIn = input('Agent id e.g. research');
+    const qBtn = btn('Quarantine');
+    const uqBtn = btn('Unquarantine');
+    const refreshBtn = btn('Refresh state');
+    const load = async () => {
+      try {
+        const ks = await brahmaKillSwitchState();
+        const qKeys = Object.entries(ks.quarantined || {});
+        let tokLine = 'Token store: auth required for stats';
+        try {
+          const ts = await brahmaTokenStats();
+          tokLine = `Persistent tokens: consumed=${ts.consumedCount}, revoked=${ts.revokedCount} (persisted=${String(ts.persisted)})`;
+        } catch { /* guest view */ }
+        o.textContent = `Kill Switch: ${ks.state.active ? 'ACTIVE — HALTED' : 'OFF (normal)'}${ks.state.reason ? ` · ${ks.state.reason}` : ''}\n${tokLine}\nQuarantined Agents (${qKeys.length}): ${qKeys.length ? qKeys.map(([id, info]) => `${id} (${info.reason})`).join(', ') : 'none'}`;
+      } catch (e) { o.textContent = err(e); }
+    };
+    killBtn.addEventListener('click', async () => { try { await brahmaKillSwitchActivate(reasonIn.value.trim() || 'Owner emergency stop'); cb.onToast('Kill switch ACTIVATED'); void load(); } catch (e) { o.textContent = err(e); } });
+    resumeBtn.addEventListener('click', async () => { try { await brahmaKillSwitchDeactivate(reasonIn.value.trim() || 'Owner resumed operations'); cb.onToast('Kill switch deactivated'); void load(); } catch (e) { o.textContent = err(e); } });
+    qBtn.addEventListener('click', async () => { try { const id = agentIn.value.trim(); if (!id) return; await brahmaQuarantineAgent(id, reasonIn.value.trim() || 'Quarantined by owner'); cb.onToast(`Quarantined ${id}`); void load(); } catch (e) { o.textContent = err(e); } });
+    uqBtn.addEventListener('click', async () => { try { const id = agentIn.value.trim(); if (!id) return; await brahmaUnquarantineAgent(id); cb.onToast(`Unquarantined ${id}`); void load(); } catch (e) { o.textContent = err(e); } });
+    refreshBtn.addEventListener('click', () => void load());
+    const r1 = row(); r1.append(reasonIn, killBtn, resumeBtn);
+    const r2 = row(); r2.append(agentIn, qBtn, uqBtn, refreshBtn);
+    c.append(r1, r2, o); void load();
+  }
+
+  // 10 20-Agent Platform Registry & Signed A2A Delegation Bus
+  {
+    const c = makeCard('🕸️', '20-Agent Registry & Signed A2A Bus', 'HMAC-SHA256 envelopes · persistent nonces · strict no-privilege-escalation');
+    const o = out();
+    const listBtn = btn('List 20 agents', true);
+    const msgBtn = btn('A2A messages');
+    const fromIn = input('from (e.g. chief-orchestrator)'); fromIn.value = 'chief-orchestrator';
+    const toIn = input('to (e.g. coding)'); toIn.value = 'coding';
+    const scopeIn = input('scopes csv (e.g. code:read)'); scopeIn.value = 'code:read';
+    const taskIn = input('Delegated task summary');
+    const sendBtn = btn('Send signed A2A');
+    listBtn.addEventListener('click', async () => {
+      try {
+        const d = await brahmaPlatformAgents();
+        o.textContent = `Total Platform Agents: ${d.count}\n` + d.agents.map((a) => `${a.quarantined ? '⊘' : '●'} ${a.id} [${a.trustLevel} · ${a.category}] scopes: ${a.scopes.join(', ')}`).join('\n');
+      } catch (e) { o.textContent = err(e); }
+    });
+    msgBtn.addEventListener('click', async () => {
+      try {
+        const d = await brahmaA2aMessages();
+        o.textContent = d.messages.length ? d.messages.slice(0, 10).map((m) => `[${m.status}] ${m.fromAgent} → ${m.toAgent} (${m.scopes.join(',')}) — ${m.reason}`).join('\n') : 'No A2A messages recorded yet.';
+      } catch (e) { o.textContent = err(e); }
+    });
+    sendBtn.addEventListener('click', async () => {
+      try {
+        const scopes = scopeIn.value.split(',').map((s) => s.trim()).filter(Boolean);
+        const d = await brahmaA2aSend(fromIn.value.trim(), toIn.value.trim(), taskIn.value.trim() || 'Inspect repo status', scopes);
+        o.textContent = d.ok && d.message ? `✓ ACCEPTED ${d.message.id}\n${d.message.reason}` : `⊘ BLOCKED: ${d.error || 'rejected'}`;
+      } catch (e) { o.textContent = err(e); }
+    });
+    const r1 = row(); r1.append(listBtn, msgBtn);
+    const r2 = row(); r2.append(fromIn, toIn, scopeIn);
+    const r3 = row(); r3.append(taskIn, sendBtn);
+    c.append(r1, r2, r3, o); void listBtn.click();
+  }
+
+  // 11 Secure MCP Platform Registry & Manifest Pinning
+  {
+    const c = makeCard('🧩', 'Secure MCP Platform Registry', 'TLS remote policy · poisoning & shadowing scan · SHA-256 rug-pull guard');
+    const o = out();
+    const refreshBtn = btn('Refresh servers', true);
+    const idIn = input('Server id to revoke');
+    const revokeBtn = btn('Revoke server');
+    const load = async () => {
+      try {
+        const d = await brahmaMcpServers();
+        o.textContent = d.servers.map((s) => `[${s.status}] ${s.id} v${s.version} · hash ${s.manifestHash.slice(0, 10)}… · scopes: ${s.allowedScopes.join(', ')}${s.poisonFindings.length ? `\n  FINDINGS: ${s.poisonFindings.join('; ')}` : ''}`).join('\n');
+      } catch (e) { o.textContent = err(e); }
+    };
+    refreshBtn.addEventListener('click', () => void load());
+    revokeBtn.addEventListener('click', async () => { try { const id = idIn.value.trim(); if (!id) return; await brahmaMcpRevoke(id); cb.onToast(`Revoked MCP server ${id}`); void load(); } catch (e) { o.textContent = err(e); } });
+    const r1 = row(); r1.append(refreshBtn, idIn, revokeBtn);
+    c.append(r1, o); void load();
+  }
+
+  // 12 Isolated Browser Sessions & Egress/SSRF Guard
+  {
+    const c = makeCard('🌐', 'Isolated Browser Sessions & URL Guard', 'Per-session partition · private/metadata IP block · honest Playwright status');
+    const o = out();
+    const domIn = input('Allowlisted domains csv (e.g. example.com)');
+    const createBtn = btn('Create session', true);
+    const listBtn = btn('Runtime + sessions');
+    const urlIn = input('URL to check (e.g. http://169.254.169.254/)');
+    const checkBtn = btn('Check URL');
+    const load = async () => {
+      try {
+        const rt = await brahmaBrowserRuntime();
+        let sessTxt = 'Sessions: auth required';
+        try {
+          const s = await brahmaBrowserSessions();
+          sessTxt = `Sessions (${s.sessions.length}):\n` + (s.sessions.slice(0, 5).map((x) => `[${x.status}] ${x.id} · pages ${x.pagesVisited}/${x.maxPages} · allow=${x.allowedDomains.join(',') || '*'}`).join('\n') || 'none');
+        } catch { /* guest */ }
+        o.textContent = `Playwright installed: ${String(rt.playwrightInstalled)} · mode: ${rt.mode}\n${rt.note}\n\n${sessTxt}`;
+      } catch (e) { o.textContent = err(e); }
+    };
+    createBtn.addEventListener('click', async () => { try { const domains = domIn.value.split(',').map((s) => s.trim()).filter(Boolean); const d = await brahmaBrowserCreate(domains); o.textContent = d.session ? `Created isolated session ${d.session.id} (${d.session.status})` : 'Failed'; void load(); } catch (e) { o.textContent = err(e); } });
+    checkBtn.addEventListener('click', async () => { try { const domains = domIn.value.split(',').map((s) => s.trim()).filter(Boolean); const d = await brahmaBrowserCheckUrl(urlIn.value.trim(), domains); o.textContent = `${d.ok ? '✓ ALLOWED' : '⊘ BLOCKED'}: ${d.reason}`; } catch (e) { o.textContent = err(e); } });
+    listBtn.addEventListener('click', () => void load());
+    const r1 = row(); r1.append(domIn, createBtn, listBtn);
+    const r2 = row(); r2.append(urlIn, checkBtn);
+    c.append(r1, r2, o); void load();
+  }
+
+  // 13 Code Tier Classifier (A-F)
+  {
+    const c = makeCard('📏', 'Autonomous Code Tier Classifier (A–F)', 'A: workspace auto · B: review · C/D/E/F: owner approval + independent review');
+    const o = out();
+    const pathIn = input('Repo path e.g. server/brahma/securityGateway.ts');
+    const classifyBtn = btn('Classify tier', true);
+    classifyBtn.addEventListener('click', async () => {
+      try {
+        const d = await brahmaClassifyTier(pathIn.value.trim() || 'src/ui/Card.ts');
+        const cl = d.classification;
+        o.textContent = `Path: ${cl.path}\nTier: ${cl.tier}\nAutonomous allowed: ${String(cl.autonomousAllowed)}\nOwner approval required: ${String(cl.requiresOwnerApproval)}\nIndependent review required: ${String(cl.requiresIndependentReview)}\nRationale: ${cl.rationale}`;
+      } catch (e) { o.textContent = err(e); }
+    });
+    const r1 = row(); r1.append(pathIn, classifyBtn);
+    c.append(r1, o);
+  }
+
+  // 14 Independent Security Verification Runner (IV-01..IV-10)
+  {
+    const c = makeCard('🔎', 'Independent Verification Runner', '10 deterministic non-LLM checks against live security enforcement modules');
+    const o = out();
+    const runBtn = btn('Run 10 Checks', true);
+    runBtn.addEventListener('click', async () => {
+      o.textContent = 'Running deterministic checks IV-01..IV-10…';
+      try {
+        const d = await brahmaRunIndependentVerify();
+        const r = d.report;
+        o.textContent = `Report ${r.id} · ${r.passed}/${r.checks.length} PASS · ${r.failed} FAIL\n` + r.checks.map((ch) => `${ch.status === 'PASS' ? '✓' : '✗'} ${ch.id} [${ch.category}] ${ch.name}\n  ${ch.evidence}`).join('\n');
+        cb.onToast(`Verification: ${r.passed}/${r.checks.length} PASS`);
+      } catch (e) { o.textContent = err(e); }
+    });
+    c.append(runBtn, o);
+  }
+
+  // 15 One Server Brain — 16-Pillar Live Control Matrix
+  {
+    const c = makeCard('🧠', 'One Server Brain · 16 Capability Pillars', '12 core pillars + 4 engineering pillars · real backend readiness (no mock metrics)');
+    const o = out();
+    const refreshBtn = btn('Refresh 16 Pillars', true);
+    const load = async () => {
+      try {
+        const d = await brahmaBrainOverview();
+        const tag = (st: string) => st === 'live' ? 'LIVE' : st === 'approval-gated' ? 'APPROVAL' : st === 'needs-connection' ? 'CONNECT' : 'PARTIAL';
+        o.textContent = `${d.headline}\n`
+          + `Live: ${d.counts.live} · Partial: ${d.counts.partial} · Approval-Gated: ${d.counts.approvalGated} · Needs Connection: ${d.counts.needsConnection}\n`
+          + `Counters: memories=${d.liveCounters.memories} · convs=${d.liveCounters.conversations} · mcp=${d.liveCounters.approvedMcpServers} · students=${d.liveCounters.educationStudents} · customAgents=${d.liveCounters.customAgents} · audit=${d.liveCounters.auditEvents} (${d.liveCounters.auditChainOk ? 'OK' : 'BROKEN'})\n\n`
+          + d.pillars.map((p) => `${p.n}. ${p.icon} ${p.titleEn}${p.bonus ? ' [BONUS]' : ''} [${tag(p.status)}]\n   ${p.titleBn}\n   → ${p.liveSummary}`).join('\n');
+      } catch (e) { o.textContent = err(e); }
+    };
+    refreshBtn.addEventListener('click', () => void load());
+    c.append(refreshBtn, o);
+    void load();
+  }
+
+  // 16 ALO LABS Education Consultancy Intelligence
+  {
+    const c = makeCard('🎓', 'Education Consultancy Intelligence (ALO LABS)', 'Student pipeline · auto country admission/visa checklist · baseline program guidance');
+    const o = out();
+    const nameIn = input('Student name');
+    const countryIn = input('Target country (UK, Canada, Australia, USA, Malaysia)');
+    const budgetIn = input('Annual budget USD (optional)');
+    const addBtn = btn('Add Student + Checklist', true);
+    const guideBtn = btn('Country Guidance');
+    const loadStudents = async () => {
+      try {
+        const d = await brahmaEduStudents();
+        o.textContent = d.students.length
+          ? d.students.map((st) => `• ${st.name} → ${st.targetCountry} [${st.stage}] (${st.checklist.filter((x) => x.done).length}/${st.checklist.length} docs)\n  Checklist: ${st.checklist.slice(0, 4).map((x) => x.label).join(', ')}…`).join('\n')
+          : 'No students saved yet. Add a student profile to generate a country-specific admission & visa checklist.';
+      } catch (e) { o.textContent = err(e); }
+    };
+    addBtn.addEventListener('click', async () => {
+      try {
+        const budget = budgetIn.value.trim() ? Number(budgetIn.value.trim()) : null;
+        const r = await brahmaEduAddStudent({ name: nameIn.value.trim(), targetCountry: countryIn.value.trim() || 'UK', budgetUsd: Number.isFinite(budget as number) ? budget : null });
+        if (r.ok) { cb.onToast(`Added ${r.student?.name} with ${r.student?.checklist.length ?? 0} checklist items`); nameIn.value = ''; void loadStudents(); }
+        else o.textContent = r.error || 'Could not add student';
+      } catch (e) { o.textContent = err(e); }
+    });
+    guideBtn.addEventListener('click', async () => {
+      try {
+        const budget = budgetIn.value.trim() ? Number(budgetIn.value.trim()) : null;
+        const r = await brahmaEduGuidance(countryIn.value.trim() || 'UK', Number.isFinite(budget as number) ? budget : null);
+        const g = r.guidance;
+        o.textContent = `Country: ${g.country}\nTypical Tuition: ${g.typicalTuitionUsd}\nEnglish: ${g.englishBenchmark}\nVisa Track: ${g.visaTrack}\nScholarships: ${g.scholarshipHints.join(', ')}\n${g.budgetNote}\nNote: ${g.verificationNote}`;
+      } catch (e) { o.textContent = err(e); }
+    });
+    const r1 = row(); r1.append(nameIn, countryIn);
+    const r2 = row(); r2.append(budgetIn, addBtn, guideBtn);
+    c.append(r1, r2, o);
+    void loadStudents();
+  }
+
+  // 17 Custom AI Agent Builder (Least-Privilege)
+  {
+    const c = makeCard('🤖', 'Custom AI Agent Builder', 'Create persistent user-defined agents · allowlisted tools only · no privilege escalation');
+    const o = out();
+    const nameIn = input('Agent name (e.g. Scholarship Researcher)');
+    const roleIn = input('Role (e.g. Summarize scholarship eligibility notes)');
+    const toolsIn = input('Tools CSV (search-web,read-memory,education-checklist)');
+    const createBtn = btn('Create Agent', true);
+    const loadAgents = async () => {
+      try {
+        const d = await brahmaCustomAgents();
+        o.textContent = `Safe tools: ${d.safeTools.join(', ')}\n\n` + (d.agents.length
+          ? d.agents.map((a) => `• ${a.name} [${a.memoryScope} · ${a.status}]\n  ${a.role}\n  Tools: ${a.allowedTools.join(', ')}`).join('\n')
+          : 'No custom agents yet.');
+      } catch (e) { o.textContent = err(e); }
+    };
+    createBtn.addEventListener('click', async () => {
+      try {
+        const tools = toolsIn.value.split(',').map((t) => t.trim()).filter(Boolean);
+        const r = await brahmaCreateCustomAgent({ name: nameIn.value.trim(), role: roleIn.value.trim(), memoryScope: 'project', allowedTools: tools });
+        if (r.ok) {
+          cb.onToast(`Created custom agent ${r.agent?.name}${(r.rejectedTools?.length || 0) > 0 ? ' (unsafe tools stripped)' : ''}`);
+          nameIn.value = ''; roleIn.value = ''; void loadAgents();
+        } else o.textContent = r.error || 'Could not create agent';
+      } catch (e) { o.textContent = err(e); }
+    });
+    const r1 = row(); r1.append(nameIn, roleIn);
+    const r2 = row(); r2.append(toolsIn, createBtn);
+    c.append(r1, r2, o);
+    void loadAgents();
+  }
+
+  // 18 Reusable Automation Workflow Templates
+  {
+    const c = makeCard('⚡', 'Reusable Workflow Templates', 'Approval-gated blueprints for briefings, education intake, ops audit & PR review');
+    const o = out();
+    const btns = row();
+    const loadWfs = async () => {
+      try {
+        const d = await brahmaWorkflows();
+        btns.innerHTML = '';
+        o.textContent = d.workflows.map((w) => `• ${w.name} [${w.trigger}${w.requiresApproval ? ' · approval' : ''}] runs=${w.runCount}\n  ${w.steps.join(' → ')}`).join('\n');
+        for (const w of d.workflows) {
+          const b = btn(`Run: ${w.name.split(' ')[0]}`);
+          b.addEventListener('click', async () => {
+            try {
+              const res = await brahmaTriggerWorkflow(w.id);
+              cb.onToast(res.status === 'awaiting-approval' ? `Staged for approval (${res.approvalId})` : `Queued workflow: ${w.name}`);
+              void loadWfs();
+            } catch (e) { o.textContent = err(e); }
+          });
+          btns.appendChild(b);
+        }
+      } catch (e) { o.textContent = err(e); }
+    };
+    c.append(btns, o);
+    void loadWfs();
   }
 
   // 8 Catalog: modules/agents/roadmap

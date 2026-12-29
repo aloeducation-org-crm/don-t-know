@@ -7,6 +7,7 @@
  * owner explicitly enables cloud egress (ALO_ALLOW_CLOUD_EGRESS=1).
  */
 import { audit } from './audit.ts';
+import { redactSecrets } from './securityGateway.ts';
 import { getStore, touch, newId } from './store.ts';
 import type { OperatingMode } from './types.ts';
 
@@ -35,7 +36,8 @@ async function timedFetch(url: string, init: RequestInit = {}): Promise<{ ok: bo
 
 function logUsage(provider: string, model: string, ok: boolean, ms: number, error?: string) {
   const s = getStore();
-  s.providerUsage = [{ ts: new Date().toISOString(), provider, model, ok, ms, error }, ...s.providerUsage].slice(0, 200);
+  const safeErr = error ? redactSecrets(error).slice(0, 160) : undefined;
+  s.providerUsage = [{ ts: new Date().toISOString(), provider, model, ok, ms, error: safeErr }, ...s.providerUsage].slice(0, 200);
   touch();
 }
 
@@ -136,7 +138,7 @@ async function openAiCompatTest(base: string, key: string, model: string): Promi
     body: JSON.stringify({ model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 }),
   });
   logUsage('openai-compat', model, r.ok, r.ms, r.ok ? undefined : r.body.slice(0, 120));
-  return { ok: r.ok, error: r.ok ? undefined : `HTTP ${r.status}: ${r.body.slice(0, 200)}`, ms: r.ms };
+  return { ok: r.ok, error: r.ok ? undefined : `HTTP ${r.status}: ${redactSecrets(r.body).slice(0, 200)}`, ms: r.ms };
 }
 
 export async function testProvider(provider: string, model = ''): Promise<{ ok: boolean; provider: string; error?: string; ms?: number; detail: string }> {
@@ -174,8 +176,8 @@ export async function testProvider(provider: string, model = ''): Promise<{ ok: 
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
       body: JSON.stringify({ model: model || process.env.ANTHROPIC_MODEL || 'claude-3-5-haiku-latest', max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }),
     });
-    logUsage('anthropic', model || 'claude', r.ok, r.ms);
-    return { ok: r.ok, provider, error: r.ok ? undefined : `HTTP ${r.status}: ${r.body.slice(0, 200)}`, ms: r.ms, detail: r.ok ? 'Anthropic responded.' : 'Anthropic test failed.' };
+    logUsage('anthropic', model || 'claude', r.ok, r.ms, r.ok ? undefined : r.body.slice(0, 120));
+    return { ok: r.ok, provider, error: r.ok ? undefined : `HTTP ${r.status}: ${redactSecrets(r.body).slice(0, 200)}`, ms: r.ms, detail: r.ok ? 'Anthropic responded.' : 'Anthropic test failed.' };
   }
   if (provider === 'gemini') {
     const ok = Boolean(process.env.GEMINI_API_KEY?.trim());

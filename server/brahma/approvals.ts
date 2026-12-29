@@ -155,3 +155,7 @@ export function approvalStats() {
   const all = requireStore((s) => Object.values(s.approvals));
   return { pending: all.filter((r) => r.status === 'pending').length, approved: all.filter((r) => r.status === 'approved').length, total: all.length };
 }
+
+export function reloadApprovals(): ApprovalRequest[] {
+  return reloadStore().approvals;
+}

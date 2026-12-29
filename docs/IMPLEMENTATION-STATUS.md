@@ -165,3 +165,28 @@ Owner master prompt (Production-First RAG roadmap 01–17) executed additively �
 **Verification:** new `tests/brahma-rag.test.ts` **47 PASS**; full regression **339 PASS, 0 failed** (21+16+36+63+40+62+54+47); TS 0/0 both configs; build PASS. Live smoke: ingest job completed → lexical search hit → grounded extractive answer cited → eval precision/recall computed → /chat citations → guest 401 → customer chat NO_LEAK.
 
 **Honest status:** capability map in `docs/PRODUCTION-RAG-AUDIT.md`. Overall acceptance unchanged — **PARTIALLY COMPLETE, verified 3/15 (20%)**. Real LLM/semantic/ASR/pgvector/Server-A-B items remain owner/install-gated BLOCKED aspects; nothing deployed to production.
+
+## Autonomous AI Engineering Platform pass (2026-12-29)
+
+- **Workspace & lockfile disclosure:** This workspace has **no `.git` repository** (not connected to `aloeducation-org-crm/don-t-know`, no branch `arena/aad00408-don-t-know`, no commit `25c2d49`, no PR #3). `bun install --frozen-lockfile --dry-run` exits `0` (`package.json` `docx: ^9.21.0` matches `bun.lock`).
+- **Auth preserved (awaiting owner decision):** Three public GET routes remain auth-unchanged: `GET /api/brahma/agent-card`, `GET /api/brahma/host/executor/ops`, and `GET /api/brahma/evolution/metrics`. Legacy `server/brahmaCore.ts` remains unmounted.
+- **Persistent token state & anti-rogue controls:** `consumedTokens` and `revokedTokens` now persist in `data/brahma-store.json` (atomic replace, pruned by `exp`). Added global Emergency Kill Switch and per-agent Quarantine enforced in `orchestrator.ts`, `agentTasks.ts`, `mcpPlatform.ts`, `a2aBus.ts`, and `browserSessions.ts`.
+- **New canonical modules (registered in `router.ts` and `evolution.ts` `BANNED_EXACT`):**
+  - `server/brahma/mcpPlatform.ts` — approved local namespace MCP registry (ports 9201–9204), remote TLS enforcement, poisoning/shadowing/injection scanning, SHA-256 rug-pull auto-quarantine, and scope authorization.
+  - `server/brahma/a2aBus.ts` — 20-agent platform registry (`PLATFORM_AGENTS_20`), HMAC-SHA256 signed envelopes, persistent replay nonces, strict no-privilege-escalation checks, and cancellation.
+  - `server/brahma/browserSessions.ts` — isolated session records, private/loopback/metadata IP URL blocking, executable download blocking, indirect prompt-injection scanning, sensitive-action approval gating, and honest Playwright status (`playwrightInstalled: false`).
+  - `server/brahma/engineeringControls.ts` — Code Tier Classifier (`A`–`F`) and 10 deterministic non-LLM independent verification checks (`IV-01`–`IV-10`).
+- **Frontend cleanup & wiring:** Deleted stale `src/ui/BrahmaDashboardView.ts`, removed duplicate `'brahma'` subfilter branch in `src/ui/HudOverlay.ts`, migrated `src/index.ts` voice handlers to canonical `BrahmaClient.ts` (dry-run policy checks, canonical `brahmaHealth`/`brahmaAudit`, kill-switch and verification voice shortcuts), kept owner session token strictly in JS memory (`src/services/BrahmaClient.ts`), and added 6 new Control Center cards to `src/ui/BrahmaView.ts`.
+- **Verification results (exact runs):**
+  - `npm run test:brahma:autonomous` → **10 passed, 0 failed**
+  - `npm run test:brahma` → **21 passed**
+  - `npm run test:brahma:integration` → **16 passed**
+  - `npm run test:brahma:gaps` → **36 passed, 0 failed**
+  - `npm run test:brahma:production` → **63 passed, 0 failed** (`restic real drill: BLOCKED` pending env vars)
+  - `npm run test:brahma:evolution` → **62 passed, 0 failed**
+  - `npm run test:brahma:master` → **54 passed, 0 failed**
+  - `npm run test:brahma:rag` → **47 passed, 0 failed**
+  - `npm run test:brahma:extensions` → **35 passed, 5 failed** (all 5 failures: missing `eng`/`ben` Tesseract OCR tessdata in `/app/applet/data/ocr-data` — install via `bash ubuntu/install-ocr-data.sh` on Server A).
+- **Live HTTP verification on port 3000:** All new endpoints returned HTTP 200; `POST /api/brahma/browser/check-url` blocked `169.254.169.254`; `POST /api/brahma/coding/classify-tier` returned Tier `D` for `securityGateway.ts`; `POST /api/brahma/verify/independent` returned **10/10 PASS**.
+- **Unresolved external blockers:** Server A/B live access & deployment, Restic encrypted drill env vars, Tesseract OCR tessdata (`eng`/`ben`), Playwright/Chromium runtime, Windows/Android device/SDK builds, Ollama/voice model provisioning, Spotify/Home Assistant real credentials, and owner decision on the 3 public GET routes.
+

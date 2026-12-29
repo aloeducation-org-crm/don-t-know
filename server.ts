@@ -10,6 +10,20 @@ import { createBrahmaRouter } from './server/brahma/router.ts';
 import { apiErrorHandler } from './server/apiError.ts';
 import { productionAuthGuard, resolveIdentity, scanPromptInjection, tokenSecretStatus } from './server/brahma/securityGateway.ts';
 import { audit } from './server/brahma/audit.ts';
+import { DATA_DIR } from './server/brahma/store.ts';
+import { listMcpServers } from './server/brahma/mcpPlatform.ts';
+import {
+  DEFAULT_CONVERSATION_ID,
+  buildConversationContextBlock,
+  extractDurableFact,
+  mcpAppendConversationTurn,
+  mcpDeleteLongTermMemory,
+  mcpGetRecentHistory,
+  mcpListMemories,
+  mcpRecallLongTermContext,
+  mcpSaveLongTermMemory,
+  mcpUpdateLongTermMemory,
+} from './server/brahma/memoryVaultMcp.ts';
 import { agentCard } from './server/brahma/evolution.ts';
 import { migrateLegacyFile, readJsonFile, atomicWriteFileSync, quarantineCorruptFile, restrictFilePermissions, stateFilePath } from './server/brahma/paths.ts';
 import { buildUbuntuTaskArgv, formatUbuntuTaskCommand, isValidProjectId, isValidToolName } from './server/shellQuote.ts';
@@ -299,15 +313,46 @@ app.get('/api/server/health', (_req: Request, res: Response) => {
     status: 'online',
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
     mcpNamespaces: namespaces.length,
+    approvedMcpServers: listMcpServers().filter((s) => s.status === 'approved').length,
+    killSwitchActive: isKillSwitchActive(),
     uptimeSec: Math.round(process.uptime()),
   });
 });
 
-// Real AI Assistant (Gemini Helium + Live Google Search Grounding)
-app.post('/api/assistant', requireOwnerOrOperator, async (req: Request, res: Response) => {
+// Helper: fail closed for unauthenticated guests whenever token auth mode is enabled
+function requireOwnerOrOperator(req: Request, res: Response, label: string): boolean {
+  const identity = resolveIdentity(req);
+  if (identity.role === 'guest' && authMode() === 'token') {
+    audit(identity.id, identity.role, `auth:${label}`, 'denied', 'Guest blocked in token mode');
+    res.status(401).json({ ok: false, error: `Owner/operator token required for ${label}.`, code: 'AUTH_REQUIRED' });
+    return false;
+  }
+  return true;
+}
+
+// Real AI Assistant (Gemini Helium + Live Google Search Grounding + Safe MCP Long-Term Memory)
+app.post('/api/assistant', async (req: Request, res: Response) => {
+  if (!requireOwnerOrOperator(req, res, '/api/assistant')) return;
   const rawPrompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
   const lang = req.body?.lang === 'en-US' ? 'en-US' : 'bn-BD';
   const lockedProjectId = typeof req.body?.lockedProjectId === 'string' ? req.body.lockedProjectId.trim() : '';
+  const conversationId =
+    typeof req.body?.conversationId === 'string' && req.body.conversationId.trim()
+      ? req.body.conversationId.trim()
+      : DEFAULT_CONVERSATION_ID;
+  const isFirstTurn = Boolean(req.body?.isFirstTurn);
+
+  if (isKillSwitchActive()) {
+    audit('assistant-route', 'owner', 'assistant:killswitch', 'blocked', 'Emergency kill switch active');
+    res.status(503).json({
+      error:
+        lang === 'bn-BD'
+          ? 'ইমার্জেন্সি কিল-সুইচ চালু থাকায় জারা সাময়িকভাবে থেমে আছে। পুনরায় চালু করতে অনুমোদন লাগবে।'
+          : 'Emergency kill switch is active — Zara is paused until the owner resumes operations.',
+      code: 'KILL_SWITCH_ACTIVE',
+    });
+    return;
+  }
 
   if (!rawPrompt) {
     res.status(400).json({ error: 'Prompt is required.' });
@@ -318,12 +363,11 @@ app.post('/api/assistant', requireOwnerOrOperator, async (req: Request, res: Res
     return;
   }
 
-  // Zero-Trust Prompt Injection Defense before invoking Gemini
+  // Zero-Trust Prompt Injection Defense (canonical Security Gateway)
   const piScan = scanPromptInjection(rawPrompt);
   if (piScan.blocked) {
     const reason = piScan.findings.join('; ');
-    const identity = resolveIdentity(req);
-    audit(identity.id, identity.role, 'assistant_prompt_guard', 'denied', reason);
+    audit('assistant-route', 'owner', 'assistant:prompt-guard', 'blocked', reason);
     res.status(403).json({
       error:
         lang === 'bn-BD'
@@ -352,29 +396,67 @@ app.post('/api/assistant', requireOwnerOrOperator, async (req: Request, res: Res
     ? namespaces.find((n) => n.id === lockedProjectId)
     : undefined;
 
+  // Recall recent conversation + long-term memory safely via the approved `memory-vault` MCP server
+  const historyRes = mcpGetRecentHistory(conversationId, 30);
+  if (!historyRes.authorized && historyRes.reason?.includes('Cross-tenant')) {
+    res.status(403).json({ ok: false, error: historyRes.reason, code: 'CROSS_TENANT_DENIED' });
+    return;
+  }
+  const recentTurns = historyRes.ok && historyRes.data ? historyRes.data : [];
+  const recallRes = await mcpRecallLongTermContext(rawPrompt, 8);
+  const vaultMemoryText = recallRes.ok && recallRes.data ? recallRes.data.summaryText : '';
+  const localMemoryCtx = recallRes.authorized ? redactSecrets(getMemoryContextSummary()) : '';
+
+  // Save incoming owner turn + auto-extract any durable preference/fact through memory-vault MCP
+  const userTurnSaved = mcpAppendConversationTurn(conversationId, 'owner', rawPrompt, lang);
+  const extractedFact = extractDurableFact(rawPrompt);
+  const savedFactRes = extractedFact
+    ? mcpSaveLongTermMemory({
+        type: extractedFact.type,
+        key: extractedFact.key,
+        value: extractedFact.value,
+        source: 'zara-voice-chat',
+      })
+    : null;
+
+  const historyBlock = buildConversationContextBlock(recentTurns, 10, 4200);
+
   let enrichedInput = rawPrompt;
   if (intent === 'youtube') {
-    enrichedInput = `Search YouTube and find real, working YouTube video results with titles and direct youtube.com links for: ${rawPrompt}`;
+    enrichedInput = historyBlock
+      ? `Recent conversation for context (do NOT repeat old messages verbatim):\n${historyBlock}\n\nSearch YouTube and find real, working YouTube video results with titles and direct youtube.com links for: ${rawPrompt}`
+      : `Search YouTube and find real, working YouTube video results with titles and direct youtube.com links for: ${rawPrompt}`;
   } else if (intent === 'news') {
-    enrichedInput = `Find the latest verified news headlines and summaries with real source URLs for: ${rawPrompt}`;
+    enrichedInput = historyBlock
+      ? `Recent conversation for context (do NOT repeat old messages verbatim):\n${historyBlock}\n\nFind the latest verified news headlines and summaries with real source URLs for: ${rawPrompt}`
+      : `Find the latest verified news headlines and summaries with real source URLs for: ${rawPrompt}`;
+  } else if (historyBlock) {
+    enrichedInput = `Recent conversation for context (do NOT repeat old messages verbatim):\n${historyBlock}\n\nAlamin's new message: ${rawPrompt}`;
   }
 
-  const memoryCtx = getMemoryContextSummary();
   const systemInstruction = [
-    'You are Zara (জারা), Alamin’s personal South Asian Bangladeshi female AI assistant ("আমি আলামিন অ্যাসিস্ট্যান্ট জারা বলছি").',
+    'You are Zara (জারা), Alamin’s warm, intelligent, human-like South Asian Bangladeshi young woman AI assistant.',
     wantBangla
-      ? 'Respond in warm, natural, fluent Bangladeshi Bangla (keep code blocks and technical identifiers in English). Never repeat the user prompt verbatim back to them.'
-      : 'Respond in warm, natural, clear English. Never repeat the user prompt verbatim back to them.',
-    'Do NOT repeat your self-introduction unless the user asks who you are (the app already handles the first-message greeting).',
-    'STRICT HONESTY RULES:',
-    '1. If you cannot actually access a private system (like the user’s private Gmail inbox, Spotify desktop playback, local desktop webcam, or an offline Ubuntu server SSH), clearly say so instead of pretending you did.',
-    '2. When answering coding requests, write complete, runnable, clean code inside fenced code blocks.',
-    '3. When using Google Search for web, news, or YouTube searches, give real grounded facts and concise highlights (links will also be displayed directly as clickable citations).',
-    '4. Give a crisp first sentence that reads naturally aloud via text-to-speech (under 180 chars), then put details/code underneath.',
+      ? 'Speak in completely natural, conversational, everyday Bangladeshi Bangla — like a smart, caring friend and capable engineer talking directly to Alamin (keep code blocks and technical terms in English). NEVER sound robotic or overly formal.'
+      : 'Speak in warm, natural, conversational English — like a smart, caring human assistant talking directly to Alamin. NEVER sound robotic.',
+    'ANTI-REPETITION RULES (CRITICAL):',
+    '1. NEVER repeat, echo, or paraphrase Alamin’s question back to him before answering. Jump straight into a helpful, natural reply.',
+    isFirstTurn && recentTurns.length === 0
+      ? '2. You may briefly greet as "আমি আলামিন অ্যাসিস্ট্যান্ট জারা বলছি" once, then answer directly.'
+      : '2. Do NOT repeat your self-introduction ("আমি আলামিন অ্যাসিস্ট্যান্ট জারা বলছি") — continue the conversation naturally.',
+    '3. Keep the first sentence crisp, warm, and natural for spoken voice playback (under 170 chars), followed by helpful details, clear progress updates, or runnable code below when needed.',
+    '4. Use the remembered context below naturally when relevant — remember Alamin’s name, preferences, projects, and previous conversation without announcing "according to my database".',
+    'STRICT HONESTY & TASK UPDATE RULES:',
+    '5. When something IS actually done (like searching Google, saving a fact to long-term memory, or writing code), confirm naturally in one line what you did.',
+    '6. If you cannot directly reach an external private system (private Gmail inbox, physical phone, Spotify playback, or offline Ubuntu SSH), honestly explain WHY in a calm human tone and offer the single next step.',
+    savedFactRes?.ok
+      ? `NOTE: You just safely saved Alamin's note to long-term memory-vault MCP ("${savedFactRes.data?.value}"). You can casually acknowledge remembering it.`
+      : '',
     activeProj
-      ? `Active isolated MCP namespace context: project="${activeProj.id}" port=${activeProj.mcpPort} endpoint="${activeProj.namespacePath}" allowedTools=[${activeProj.allowedTools.join(', ')}] sandbox="${activeProj.sandboxMode}".`
-      : 'No Ubuntu project namespace is currently locked.',
-    memoryCtx ? `\n${memoryCtx}` : '',
+      ? `Active isolated MCP project namespace: "${activeProj.id}" (port ${activeProj.mcpPort}, tools: ${activeProj.allowedTools.join(', ')}, sandbox: ${activeProj.sandboxMode}).`
+      : '',
+    vaultMemoryText ? `\n${vaultMemoryText}` : '',
+    localMemoryCtx ? `\n${localMemoryCtx}` : '',
   ].filter(Boolean).join('\n');
 
   const needsSearch = intent === 'search' || intent === 'news' || intent === 'youtube';
@@ -389,7 +471,7 @@ app.post('/api/assistant', requireOwnerOrOperator, async (req: Request, res: Res
       store: false,
     });
 
-    const fullText = (interaction.output_text ?? '').trim();
+    const fullText = redactSecrets((interaction.output_text ?? '').trim());
     const sources = extractSources(interaction.steps);
     const firstParagraph = fullText.split(/\n+/).find((line) => line.trim().length > 0) ?? fullText;
     const spokenSummary = firstParagraph
@@ -398,6 +480,11 @@ app.post('/api/assistant', requireOwnerOrOperator, async (req: Request, res: Res
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 200);
+
+    const finalAnswer = fullText || (wantBangla ? 'দুঃখিত, এই মুহূর্তে উত্তরটা তৈরি করতে পারিনি — আরেকবার বলবে?' : 'Sorry, I could not generate a reply right now — could you try asking again?');
+
+    // Persist Zara's reply through the approved `memory-vault` MCP server
+    const assistantTurnSaved = mcpAppendConversationTurn(conversationId, 'assistant', finalAnswer, lang);
 
     // Real clickable fallback search links when intent is YouTube/News so user always gets direct access
     const directSearchUrl =
@@ -411,13 +498,20 @@ app.post('/api/assistant', requireOwnerOrOperator, async (req: Request, res: Res
       ok: true,
       intent,
       model: 'gemini-helium',
-      answer: fullText || (wantBangla ? 'উত্তর পাওয়া যায়নি।' : 'No output text returned.'),
-      spokenSummary: spokenSummary || fullText.slice(0, 180),
+      answer: finalAnswer,
+      spokenSummary: spokenSummary || finalAnswer.slice(0, 180),
       sources,
       directSearchUrl,
+      conversationId,
+      memorySaved: {
+        mcpServer: 'memory-vault',
+        mcpAuthorized: userTurnSaved.authorized && assistantTurnSaved.authorized,
+        totalTurns: assistantTurnSaved.data?.totalTurns ?? recentTurns.length,
+        savedFact: savedFactRes?.ok ? savedFactRes.data?.value : undefined,
+      },
     });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = redactSecrets(err instanceof Error ? err.message : String(err));
     const statusMatch = msg.match(/\b(400|401|403|404|429|500|503)\b/);
     const httpStatus = statusMatch ? Number(statusMatch[1]) : 502;
     console.error('[api/assistant] Gemini error:', msg);
@@ -432,8 +526,62 @@ app.post('/api/assistant', requireOwnerOrOperator, async (req: Request, res: Res
   }
 });
 
+// Safe MCP-gated long-term conversation memory endpoints (stores local action turns + history recall)
+app.get('/api/memory-vault/history', (req: Request, res: Response) => {
+  if (!requireOwnerOrOperator(req, res, '/api/memory-vault/history')) return;
+  const conversationId = String(req.query.conversationId || DEFAULT_CONVERSATION_ID);
+  const limit = Math.max(1, Math.min(80, Number(req.query.limit || 20)));
+  const out = mcpGetRecentHistory(conversationId, limit);
+  res.status(out.ok ? 200 : 403).json(out);
+});
+
+app.get('/api/memory-vault/search', (req: Request, res: Response) => {
+  if (!requireOwnerOrOperator(req, res, '/api/memory-vault/search')) return;
+  const rawType = String(req.query.type || '');
+  const type = ['personal', 'project', 'operational', 'knowledge'].includes(rawType) ? (rawType as 'personal' | 'project' | 'operational' | 'knowledge') : undefined;
+  const q = String(req.query.q || '');
+  const out = mcpListMemories(type, q);
+  res.status(out.ok ? 200 : 403).json(out);
+});
+
+app.patch('/api/memory-vault/memory/:id', (req: Request, res: Response) => {
+  if (!requireOwnerOrOperator(req, res, '/api/memory-vault/memory')) return;
+  const value = typeof req.body?.value === 'string' ? req.body.value : '';
+  const out = mcpUpdateLongTermMemory(String(req.params.id), value);
+  res.status(out.ok ? 200 : out.authorized ? 400 : 403).json(out);
+});
+
+app.delete('/api/memory-vault/memory/:id', (req: Request, res: Response) => {
+  if (!requireOwnerOrOperator(req, res, '/api/memory-vault/memory')) return;
+  const out = mcpDeleteLongTermMemory(String(req.params.id));
+  res.status(out.ok ? 200 : out.authorized ? 404 : 403).json(out);
+});
+
+app.post('/api/memory-vault/turn', (req: Request, res: Response) => {
+  if (!requireOwnerOrOperator(req, res, '/api/memory-vault/turn')) return;
+  const role = req.body?.role === 'assistant' ? 'assistant' : req.body?.role === 'system' ? 'system' : 'owner';
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  const lang = req.body?.lang === 'en-US' ? 'en-US' : 'bn-BD';
+  const conversationId = String(req.body?.conversationId || DEFAULT_CONVERSATION_ID);
+  if (!text) {
+    res.status(400).json({ ok: false, error: 'text is required.' });
+    return;
+  }
+  const out = mcpAppendConversationTurn(conversationId, role, text, lang);
+  let factSaved: string | undefined;
+  if (out.ok && role === 'owner') {
+    const fact = extractDurableFact(text);
+    if (fact) {
+      const f = mcpSaveLongTermMemory({ ...fact, source: 'zara-voice-local' });
+      if (f.ok) factSaved = f.data?.value;
+    }
+  }
+  res.status(out.ok ? 201 : 403).json({ ...out, factSaved });
+});
+
 // ---------- Server-Side Zara Female Voice TTS (gemini-3.8-flash-lite-tts, v1beta) ----------
-app.post('/api/tts', requireOwnerOrOperator, async (req: Request, res: Response) => {
+app.post('/api/tts', async (req: Request, res: Response) => {
+  if (!requireOwnerOrOperator(req, res, '/api/tts')) return;
   const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
   const lang = req.body?.lang === 'en-US' ? 'en-US' : 'bn-BD';
   if (!rawText) {
@@ -513,7 +661,12 @@ app.get('/api/mcp/projects', requireOwnerOrOperator, (_req: Request, res: Respon
   });
 });
 
-app.post('/api/mcp/projects', requireOwnerOrOperator, (req: Request, res: Response) => {
+app.post('/api/mcp/projects', (req: Request, res: Response) => {
+  if (!requireOwnerOrOperator(req, res, '/api/mcp/projects')) return;
+  if (isKillSwitchActive()) {
+    res.status(503).json({ error: 'Emergency kill switch is active.' });
+    return;
+  }
   const slug = sanitizeSlug(req.body?.id || req.body?.slug || '');
   if (!slug) {
     res.status(400).json({ error: 'Valid project slug required (lowercase letters, digits, - or _).' });

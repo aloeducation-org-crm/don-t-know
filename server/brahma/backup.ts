@@ -8,25 +8,93 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { DATA_DIR, getStore, touch, newId, sha256, type BackupRecord } from './store.ts';
-import { audit } from './audit.ts';
+import { DATA_DIR, getStore, newId, sha256, transactStore, type BackupRecord } from './store.ts';
+import { listMemories } from './memoryEngine.ts';
+import { audit, auditStats } from './audit.ts';
 
 const run = promisify(execFile);
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const DEFAULT_RETENTION = 30;
+
+function deriveEncryptionKey(): Buffer | null {
+  const raw = (process.env.BACKUP_ENCRYPTION_KEY || '').trim();
+  if (!raw) return null;
+  return crypto.createHash('sha256').update(raw).digest();
+}
+
+function encryptBundle(plaintext: string, key: Buffer): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ct = Buffer.concat([cipher.update(plaintext, 'utf-8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return JSON.stringify({
+    encrypted: true,
+    alg: 'aes-256-gcm',
+    iv: iv.toString('base64url'),
+    tag: tag.toString('base64url'),
+    ciphertext: ct.toString('base64url'),
+    plaintextSha256: sha256(plaintext),
+  });
+}
+
+function decryptBundle(envelope: { iv: string; tag: string; ciphertext: string }, key: Buffer): string {
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(envelope.iv, 'base64url'));
+  decipher.setAuthTag(Buffer.from(envelope.tag, 'base64url'));
+  return Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, 'base64url')), decipher.final()]).toString('utf-8');
+}
+
+function enforceSnapshotRetention(): number {
+  const keep = Math.max(1, Number(process.env.BACKUP_RETENTION_COUNT || DEFAULT_RETENTION) || DEFAULT_RETENTION);
+  if (!fs.existsSync(BACKUP_DIR)) return 0;
+  const files = fs.readdirSync(BACKUP_DIR)
+    .filter((n) => n.startsWith('brahma-snapshot-') && n.endsWith('.json'))
+    .map((n) => ({ name: n, full: path.join(BACKUP_DIR, n), mtime: fs.statSync(path.join(BACKUP_DIR, n)).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime);
+  let removed = 0;
+  for (const f of files.slice(keep)) {
+    try { fs.unlinkSync(f.full); removed++; } catch { /* ignore */ }
+  }
+  return removed;
+}
 
 export async function createSnapshot(by: string): Promise<BackupRecord> {
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const aStats = auditStats();
+  const memories = listMemories();
   const payload = {
-    createdAt: new Date().toISOString(), store: getStore(),
-    note: 'Snapshot bundle. Memory/audit/skills JSON files are backed up on Server A via ubuntu/backup/restic-backup.sh.',
+    createdAt: new Date().toISOString(),
+    storeVersion: getStore().version,
+    auditHead: { lastSeq: aStats.lastSeq, lastHash: aStats.lastHash, chainOk: aStats.chainOk },
+    store: getStore(),
+    memories,
+    note: 'Snapshot bundle includes BrahmaStore (conversations, approvals, tasks, MCP registry) and Memory Vault entries.',
   };
-  const json = JSON.stringify(payload);
-  const file = `brahma-snapshot-${Date.now()}.json`;
-  fs.writeFileSync(path.join(BACKUP_DIR, file), json, 'utf-8');
-  const rec: BackupRecord = { id: newId('bak'), ts: payload.createdAt, kind: 'snapshot', ok: true, file, sha256: sha256(json), detail: `Snapshot ${file} (${json.length} bytes)` };
-  const s = getStore(); s.backups = [rec, ...s.backups].slice(0, 50); touch();
+  const plaintext = JSON.stringify(payload);
+  const checksum = sha256(plaintext);
+  const encKey = deriveEncryptionKey();
+  const onDisk = encKey
+    ? encryptBundle(plaintext, encKey)
+    : JSON.stringify({ encrypted: false, sha256: checksum, payload });
+  const file = `brahma-snapshot-${Date.now()}-${crypto.randomBytes(2).toString('hex')}.json`;
+  const target = path.join(BACKUP_DIR, file);
+  const tmp = `${target}.tmp-${process.pid}`;
+  const fd = fs.openSync(tmp, 'w', 0o600);
+  try {
+    fs.writeFileSync(fd, onDisk, 'utf-8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, target);
+  const pruned = enforceSnapshotRetention();
+  const rec: BackupRecord = {
+    id: newId('bak'), ts: payload.createdAt, kind: 'snapshot', ok: true, file, sha256: checksum,
+    detail: `Snapshot ${file} (${onDisk.length} bytes, encrypted=${Boolean(encKey)}, auditSeq=${aStats.lastSeq}, pruned=${pruned})`,
+  };
+  transactStore((s) => { s.backups = [rec, ...s.backups].slice(0, 50); });
   audit(by, 'owner', 'backup:snapshot', 'allowed', rec.detail);
   return rec;
 }
@@ -97,7 +165,7 @@ export async function resticBackup(by: string, paths?: string[]): Promise<{ ok: 
   if (!r.ok) return { ok: false, detail: `restic backup failed: ${r.stderr.slice(0, 400)}` };
   const idMatch = r.stdout.match(/snapshot\s+([0-9a-f]{8,})/i) || r.stderr.match(/saved.*snapshot|snapshot\s+([0-9a-f]{8,})/i);
   const rec: BackupRecord = { id: newId('bak'), ts: new Date().toISOString(), kind: 'restic', ok: true, detail: `Restic snapshot ${idMatch?.[1] || '(see snapshots)'} of ${targets.join(', ')} (${r.ms}ms)` };
-  const s = getStore(); s.backups = [rec, ...s.backups].slice(0, 50); touch();
+  transactStore((s) => { s.backups = [rec, ...s.backups].slice(0, 50); });
   audit(by, 'owner', 'backup:restic', 'allowed', rec.detail);
   return { ok: true, record: rec, detail: rec.detail };
 }
@@ -157,16 +225,51 @@ export async function resticCheck(): Promise<{ ok: boolean; detail: string }> {
   return { ok: r.ok, detail: r.ok ? 'restic check: repository structure verified OK.' : `restic check FAILED: ${r.stderr.slice(0, 400)}` };
 }
 
-export async function verifySnapshotRestore(file: string): Promise<{ ok: boolean; detail: string; entries?: number }> {
-  const p = path.join(BACKUP_DIR, path.basename(file));
+export async function verifySnapshotRestore(file: string): Promise<{ ok: boolean; detail: string; entries?: number; memoryCount?: number; encrypted?: boolean; checksumMatch?: boolean; auditSeq?: number }> {
+  const base = path.basename(file);
+  const p = path.join(BACKUP_DIR, base);
   if (!fs.existsSync(p)) return { ok: false, detail: 'Snapshot file not found.' };
   try {
-    const json = fs.readFileSync(p, 'utf-8');
-    const parsed = JSON.parse(json);
-    const hashOk = sha256(json).length > 0;
-    const entries = Object.keys(parsed.store || {}).length;
-    return { ok: hashOk && entries > 0, detail: `Restore drill (isolated read): parsed OK, store sections=${entries}, sha256=${sha256(json).slice(0, 12)}…. Live data untouched.`, entries };
-  } catch (e) { return { ok: false, detail: `Restore drill FAILED (parse): ${e instanceof Error ? e.message : String(e)}` }; }
+    const raw = fs.readFileSync(p, 'utf-8');
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    let payload: Record<string, unknown>;
+    let actualSha = '';
+    let expectedSha = '';
+    let encrypted = false;
+
+    if (parsed.encrypted === true) {
+      encrypted = true;
+      const key = deriveEncryptionKey();
+      if (!key) return { ok: false, encrypted: true, detail: 'Snapshot is AES-256-GCM encrypted, but BACKUP_ENCRYPTION_KEY is not set.' };
+      const plaintext = decryptBundle(parsed as { iv: string; tag: string; ciphertext: string }, key);
+      actualSha = sha256(plaintext);
+      expectedSha = String(parsed.plaintextSha256 || '');
+      payload = JSON.parse(plaintext) as Record<string, unknown>;
+    } else if (parsed.encrypted === false && parsed.payload && typeof parsed.payload === 'object') {
+      payload = parsed.payload as Record<string, unknown>;
+      actualSha = sha256(JSON.stringify(payload));
+      expectedSha = String(parsed.sha256 || '');
+    } else {
+      // Legacy un-enveloped snapshot
+      payload = parsed;
+      actualSha = sha256(raw);
+      const rec = getStore().backups.find((b) => b.file === base);
+      expectedSha = rec?.sha256 || actualSha;
+    }
+
+    const storeObj = (payload.store && typeof payload.store === 'object' ? payload.store : {}) as Record<string, unknown>;
+    const entries = Object.keys(storeObj).length;
+    const memoryCount = Array.isArray(payload.memories) ? payload.memories.length : 0;
+    const checksumMatch = Boolean(expectedSha) && actualSha === expectedSha;
+    const auditHead = payload.auditHead as { lastSeq?: number } | undefined;
+    const ok = checksumMatch && entries > 0;
+    return {
+      ok, entries, memoryCount, encrypted, checksumMatch, auditSeq: auditHead?.lastSeq,
+      detail: ok
+        ? `Restore drill (isolated read): checksumMatch=true, encrypted=${encrypted}, store sections=${entries}, memories=${memoryCount}, auditSeq=${auditHead?.lastSeq ?? 'n/a'}, sha256=${actualSha.slice(0, 12)}…. Live data untouched.`
+        : `Restore drill FAILED: checksumMatch=${checksumMatch}, entries=${entries}. Live data untouched.`,
+    };
+  } catch (e) { return { ok: false, detail: `Restore drill FAILED (parse/decrypt): ${e instanceof Error ? e.message : String(e)}` }; }
 }
 
 export function listBackups() { return getStore().backups; }

@@ -320,6 +320,93 @@ export function revokeCapabilityToken(token: string): { ok: boolean; reason: str
   return { ok: true, reason: 'Capability token revoked; refused until expiry and across restarts.' };
 }
 
+export function tokenPersistenceStats() {
+  const now = Math.floor(Date.now() / 1000);
+  const store = getStore();
+  let needsPrune = false;
+  for (const exp of Object.values(store.consumedTokens)) { if (exp < now) { needsPrune = true; break; } }
+  if (!needsPrune) {
+    for (const exp of Object.values(store.revokedTokens)) { if (exp < now) { needsPrune = true; break; } }
+  }
+  const snap = transactStore((s) => {
+    pruneTokenRecord(s.consumedTokens, now);
+    pruneTokenRecord(s.revokedTokens, now);
+    return {
+      consumedCount: Object.keys(s.consumedTokens).length,
+      revokedCount: Object.keys(s.revokedTokens).length,
+    };
+  }, { persist: needsPrune });
+  return { persisted: true, ...snap };
+}
+
+/** Emergency Kill Switch (Anti-Rogue Agent Self-Protection). */
+export function getKillSwitchState() {
+  return { ...getStore().killSwitch };
+}
+export function isKillSwitchActive(): boolean {
+  return Boolean(getStore().killSwitch.active);
+}
+export function activateKillSwitch(identity: BrahmaIdentity, reason: string): { ok: boolean; state: ReturnType<typeof getKillSwitchState>; error?: string } {
+  if (identity.role !== 'owner') {
+    audit(identity.id, identity.role, 'killswitch:activate', 'denied', 'Only owner can activate emergency kill switch.');
+    return { ok: false, state: getKillSwitchState(), error: 'Owner role required.' };
+  }
+  const state = transactStore((store) => {
+    store.killSwitch = {
+      active: true,
+      reason: redactSecrets(String(reason || 'Emergency stop activated by owner.')).slice(0, 300),
+      activatedAt: new Date().toISOString(),
+      activatedBy: identity.id,
+    };
+    return { ...store.killSwitch };
+  });
+  audit(identity.id, identity.role, 'killswitch:activate', 'blocked', state.reason);
+  return { ok: true, state };
+}
+export function deactivateKillSwitch(identity: BrahmaIdentity, note = 'Owner resumed operations'): { ok: boolean; state: ReturnType<typeof getKillSwitchState>; error?: string } {
+  if (identity.role !== 'owner') {
+    audit(identity.id, identity.role, 'killswitch:deactivate', 'denied', 'Only owner can clear emergency kill switch.');
+    return { ok: false, state: getKillSwitchState(), error: 'Owner role required.' };
+  }
+  const state = transactStore((store) => {
+    store.killSwitch = { active: false, reason: redactSecrets(String(note)).slice(0, 200) };
+    return { ...store.killSwitch };
+  });
+  audit(identity.id, identity.role, 'killswitch:deactivate', 'allowed', state.reason);
+  return { ok: true, state };
+}
+
+/** Agent Quarantine — isolated per-agent suspension enforced at orchestrator, task runner, and A2A bus. */
+export function quarantineAgent(identity: BrahmaIdentity, agentId: string, reason: string): { ok: boolean; error?: string } {
+  if (identity.role !== 'owner') return { ok: false, error: 'Only owner can quarantine agents.' };
+  const cleanId = String(agentId || '').trim().toLowerCase().slice(0, 48);
+  if (!cleanId) return { ok: false, error: 'agentId required.' };
+  const cleanReason = redactSecrets(String(reason || 'Quarantined by owner.')).slice(0, 240);
+  transactStore((store) => {
+    store.quarantinedAgents[cleanId] = { reason: cleanReason, at: new Date().toISOString(), by: identity.id };
+  });
+  audit(identity.id, identity.role, `agent:quarantine:${cleanId}`, 'blocked', cleanReason);
+  return { ok: true };
+}
+export function unquarantineAgent(identity: BrahmaIdentity, agentId: string): { ok: boolean; error?: string } {
+  if (identity.role !== 'owner') return { ok: false, error: 'Only owner can release quarantined agents.' };
+  const cleanId = String(agentId || '').trim().toLowerCase().slice(0, 48);
+  const removed = transactStore((store) => {
+    if (!store.quarantinedAgents[cleanId]) return false;
+    delete store.quarantinedAgents[cleanId];
+    return true;
+  });
+  if (!removed) return { ok: false, error: 'Agent is not quarantined.' };
+  audit(identity.id, identity.role, `agent:unquarantine:${cleanId}`, 'allowed', 'Released from quarantine by owner.');
+  return { ok: true };
+}
+export function isAgentQuarantined(agentId: string): boolean {
+  return Boolean(getStore().quarantinedAgents[String(agentId || '').trim().toLowerCase()]);
+}
+export function listQuarantinedAgents() {
+  return { ...getStore().quarantinedAgents };
+}
+
 /**
  * Production authentication guard: dev-open mode (no BRAHMA_OWNER_TOKEN) is
  * acceptable only for local preview. NODE_ENV=production refuses to run
@@ -356,7 +443,7 @@ export function scanPromptInjection(text: string): { blocked: boolean; findings:
 }
 
 /** Secret redaction — applied before audit/log/UI. Keys never reach frontend/logs. */
-const SECRET_RE = /(AIza[0-9A-Za-z\-_]{20,}|sk-[0-9A-Za-z]{16,}|ghp_[0-9A-Za-z]{20,}|glpat-[0-9A-Za-z\-_]{10,}|Bearer\s+[A-Za-z0-9\-_.]{16,}|(api[_-]?key|secret|password|token)\s*[:=]\s*\S+)/gi;
+const SECRET_RE = /(AIza[0-9A-Za-z\-_]{20,}|sk-[0-9A-Za-z\-_]{16,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|glpat-[0-9A-Za-z\-_]{10,}|xox[baprs]-[0-9A-Za-z\-]{10,}|Bearer\s+[A-Za-z0-9\-_.]{16,}|(api[_-]?key|secret|password|token)\s*[:=]\s*\S+)/gi;
 export function redactSecrets(input: string): string {
   return String(input).replace(SECRET_RE, '[REDACTED]');
 }

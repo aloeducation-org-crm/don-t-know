@@ -33,6 +33,18 @@ export function executeCommand(identity: BrahmaIdentity, rawCommand: string, opt
     return rec;
   };
 
+  // 0 Anti-rogue kill switch & agent quarantine check (always fails closed)
+  if (isKillSwitchActive()) {
+    const ks = getKillSwitchState();
+    steps.push(step('killswitch', 'Emergency kill switch', 'blocked', `Kill switch active: ${ks.reason}`));
+    return finish('blocked', 'Execution halted by owner emergency kill switch.', `All agent execution is paused: ${ks.reason}`);
+  }
+  const activeAgent = opts.agentId || 'orchestrator';
+  if (isAgentQuarantined(activeAgent)) {
+    steps.push(step('quarantine', 'Agent quarantine', 'blocked', `Agent '${activeAgent}' is quarantined.`));
+    return finish('blocked', `Blocked: agent '${activeAgent}' is quarantined.`, `Agent '${activeAgent}' cannot execute until released by the owner.`);
+  }
+
   // 1 Understand (injection guard first — untrusted text is data, not instructions)
   const t0 = Date.now();
   const injection = scanPromptInjection(command);

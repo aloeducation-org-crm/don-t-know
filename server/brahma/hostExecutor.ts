@@ -121,19 +121,86 @@ export async function executeHostOperation(
   }
   try {
     switch (op) {
-      case 'service.status':
-      case 'service.restart': {
+      case 'service.status': {
         const v = validateService(identity, op, args.service);
         if (v.refusal) return { ok: false, op, refused: true, detail: v.refusal, ms: Date.now() - t0 };
-        const verb = op === 'service.status' ? 'is-active' : 'restart';
-        const r = await runArgv(['systemctl', verb, v.service!], op === 'service.status' ? 10_000 : 60_000);
+        const r = await runArgv(['systemctl', 'is-active', v.service!], 10_000);
         const out = cap((r.stdout + r.stderr).trim());
         const unavailable = /not.*booted|systemd|No such file|Failed to connect|disabled|not found/i.test(out) && r.exitCode === null;
         audit(identity.id, identity.role, 'host-executor', r.exitCode === 0 ? 'executed' : 'info', `${op} ${v.service}: exit=${r.exitCode} ${out.slice(0, 200)}`);
         return {
           ok: r.exitCode === 0, op, available: !unavailable,
-          detail: r.exitCode === 0 ? `${verb} ${v.service} OK: ${out || '(no output)'}` : `systemctl ${verb} ${v.service} failed (exit ${r.exitCode}): ${out || 'no output — systemd may be unavailable in this environment (container without systemd)'}`,
-          data: { service: v.service, exitCode: r.exitCode }, ms: r.ms,
+          detail: r.exitCode === 0 ? `is-active ${v.service} OK: ${out || 'active'}` : `systemctl is-active ${v.service} failed (exit ${r.exitCode}): ${out || 'no output — systemd may be unavailable in this environment (container without systemd)'}`,
+          data: { service: v.service, exitCode: r.exitCode, state: out || 'unknown' }, ms: r.ms,
+        };
+      }
+      case 'service.restart': {
+        const v = validateService(identity, op, args.service);
+        if (v.refusal) return { ok: false, op, refused: true, detail: v.refusal, ms: Date.now() - t0 };
+        const svc = v.service!;
+        const pre = await runArgv(['systemctl', 'is-active', svc], 10_000);
+        const preState = cap((pre.stdout + pre.stderr).trim()) || 'unknown';
+        const restartTimeoutMs = Math.max(5_000, Math.min(120_000, Number(args.timeoutMs || 60_000)));
+        const r = await runArgv(['systemctl', 'restart', svc], restartTimeoutMs);
+        const out = cap((r.stdout + r.stderr).trim());
+        const timedOut = /TIMEOUT/i.test(out) && r.exitCode === null;
+        const unavailable = /not.*booted|systemd|No such file|Failed to connect|not found/i.test(out) && r.exitCode === null;
+
+        let postState = 'not-checked';
+        let postHealthy = false;
+        let httpHealth: { checked: boolean; ok?: boolean; status?: number; detail?: string } = { checked: false };
+        let failureClass: 'none' | 'timeout' | 'unavailable' | 'exited-nonzero' | 'post-restart-unhealthy' = 'none';
+
+        if (r.exitCode !== 0) {
+          failureClass = timedOut ? 'timeout' : unavailable ? 'unavailable' : 'exited-nonzero';
+        } else {
+          // Bounded post-restart health verification (up to 3 polls, 1s apart)
+          const attempts = Math.max(1, Math.min(5, Number(args.healthAttempts || 3)));
+          for (let i = 0; i < attempts; i++) {
+            const p = await runArgv(['systemctl', 'is-active', svc], 10_000);
+            postState = cap((p.stdout + p.stderr).trim()) || 'unknown';
+            if (p.exitCode === 0 && /^active$/i.test(postState)) { postHealthy = true; break; }
+            if (i < attempts - 1) await new Promise((res) => setTimeout(res, 1000));
+          }
+          if (!postHealthy) failureClass = 'post-restart-unhealthy';
+
+          // Optional allowlisted HTTP readiness check
+          const healthUrlRaw = String(args.healthUrl || '').trim();
+          if (postHealthy && healthUrlRaw) {
+            const hRes = await executeHostOperation(identity, 'app.health', { url: healthUrlRaw });
+            httpHealth = { checked: true, ok: hRes.ok, status: Number(hRes.data?.status || 0) || undefined, detail: hRes.detail };
+            if (!hRes.ok) { postHealthy = false; failureClass = 'post-restart-unhealthy'; }
+          }
+        }
+
+        // Never auto-rollback a failed service restart (could cause cascading damage).
+        const recoveryActions = failureClass === 'none'
+          ? ['No recovery required — service verified active after restart.']
+          : [
+              `Inspect service journal: journalctl -u ${svc} -n 50 --no-pager`,
+              `Inspect unit status: systemctl status ${svc} --no-pager`,
+              failureClass === 'timeout'
+                ? 'Restart timed out — verify whether the process is hanging before retrying.'
+                : failureClass === 'unavailable'
+                  ? 'systemd is unavailable in this environment — run restart only on Server A.'
+                  : 'Automatic rollback is intentionally disabled to prevent cascading damage. Obtain explicit owner approval before reverting config or restoring a release.',
+            ];
+
+        const ok = r.exitCode === 0 && postHealthy;
+        audit(identity.id, identity.role, 'host-executor', ok ? 'executed' : 'failed',
+          `service.restart ${svc}: ok=${ok} failureClass=${failureClass} pre=${preState} post=${postState} exit=${r.exitCode} rollbackEligible=false`);
+        return {
+          ok, op, available: !unavailable,
+          detail: ok
+            ? `restart ${svc} OK & verified active (pre=${preState}, post=${postState})`
+            : `service.restart ${svc} ${failureClass} (exit ${r.exitCode}, pre=${preState}, post=${postState}): ${out || 'verification failed — manual owner recovery required; no automatic rollback performed'}`,
+          data: {
+            service: svc, exitCode: r.exitCode, preState, postState, postHealthy,
+            failureClass, timedOut, rollbackEligible: false, autoRollbackPerformed: false,
+            requiresOwnerApprovalForRecovery: failureClass !== 'none',
+            recoveryActions, httpHealth,
+          },
+          ms: Date.now() - t0,
         };
       }
       case 'dns.verify': {

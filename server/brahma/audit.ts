@@ -44,8 +44,7 @@ if (fs.existsSync(AUDIT_FILE)) {
       try {
         const ev = JSON.parse(line) as AuditEvent;
         buffer.push(ev);
-        seq = Math.max(seq, ev.seq);
-        lastHash = ev.hash;
+        if (ev.seq >= seq) { seq = ev.seq; lastHash = ev.hash; }
       } catch {
         corruptLines++;
       }
@@ -58,9 +57,7 @@ if (fs.existsSync(AUDIT_FILE)) {
     console.error(`[BRAHMA] Audit file unreadable (${read.error}); continuing from in-memory chain. Corrupt file preserved.`);
   }
 }
-
-let fileOffset = 0;
-try { fileOffset = fs.statSync(AUDIT_FILE).size; } catch { /* no file yet */ }
+loadInitial();
 
 /**
  * Multi-process safety: before appending, absorb any complete lines other
@@ -106,6 +103,34 @@ function computeHash(prevHash: string, seq: number, ts: string, action: string, 
     .slice(0, 32);
 }
 
+function repairTornTailUnlocked(): void {
+  try {
+    if (!fs.existsSync(AUDIT_FILE)) return;
+    const size = fs.statSync(AUDIT_FILE).size;
+    if (size <= fileOffset) return;
+    const fd = fs.openSync(AUDIT_FILE, 'r+');
+    try {
+      const tailLen = size - fileOffset;
+      const tailBuf = Buffer.alloc(tailLen);
+      fs.readSync(fd, tailBuf, 0, tailLen, fileOffset);
+      // Only a torn tail if the final byte is not '\n'
+      if (tailBuf[tailBuf.length - 1] === 0x0a) return;
+      const lastNl = tailBuf.lastIndexOf(0x0a);
+      const tornStart = lastNl >= 0 ? fileOffset + lastNl + 1 : fileOffset;
+      const tornBytes = tailBuf.subarray(lastNl >= 0 ? lastNl + 1 : 0);
+      if (tornBytes.length > 0) {
+        try {
+          fs.writeFileSync(`${AUDIT_FILE}.torn-${Date.now()}.bin`, tornBytes, { mode: 0o600 });
+        } catch { /* best-effort forensic archive */ }
+      }
+      fs.ftruncateSync(fd, tornStart);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch { /* ignore on read-only FS */ }
+}
+
 export function audit(
   identityId: string,
   role: BrahmaRole,
@@ -113,14 +138,31 @@ export function audit(
   result: AuditEvent['result'],
   detail: string,
 ): AuditEvent {
-  syncFromDisk();
-  seq += 1;
-  const ts = new Date().toISOString();
-  const hash = computeHash(lastHash, seq, ts, action, detail);
-  const ev: AuditEvent = { seq, ts, identityId, role, action, result, detail, prevHash: lastHash, hash };
-  lastHash = hash;
-  buffer.push(ev);
-  if (buffer.length > MAX_IN_MEMORY) buffer.splice(0, buffer.length - MAX_IN_MEMORY);
+  const buildAndWrite = (): AuditEvent => {
+    syncFromDisk();
+    repairTornTailUnlocked();
+    seq += 1;
+    const ts = new Date().toISOString();
+    const hash = computeHash(lastHash, seq, ts, action, detail);
+    const ev: AuditEvent = { seq, ts, identityId, role, action, result, detail, prevHash: lastHash, hash };
+    lastHash = hash;
+    buffer.push(ev);
+    if (buffer.length > MAX_IN_MEMORY) buffer.splice(0, buffer.length - MAX_IN_MEMORY);
+    try {
+      const line = `${JSON.stringify(ev)}\n`;
+      const fd = fs.openSync(AUDIT_FILE, 'a', 0o600);
+      try {
+        fs.writeFileSync(fd, line, 'utf-8');
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fileOffset += Buffer.byteLength(line);
+    } catch {
+      /* ignore write error on read-only FS */
+    }
+    return ev;
+  };
   try {
     const line = `${JSON.stringify(ev)}\n`;
     fs.appendFileSync(AUDIT_FILE, line, 'utf-8');
@@ -132,10 +174,10 @@ export function audit(
     failedWrites++;
     console.error(`[BRAHMA] Audit write failed (${AUDIT_FILE}): ${e instanceof Error ? e.message : String(e)}`);
   }
-  return ev;
 }
 
 export function listAudit(limit = 100): AuditEvent[] {
+  syncFromDisk();
   return buffer.slice(-Math.min(limit, MAX_IN_MEMORY)).reverse();
 }
 
@@ -149,6 +191,7 @@ export function listAudit(limit = 100): AuditEvent[] {
  * exact `brokenAt` seq.
  */
 export function verifyChain(): { ok: boolean; brokenAt?: number; count: number; fullChain: boolean; anchoredFromSeq?: number } {
+  syncFromDisk();
   if (!buffer.length) return { ok: true, count: 0, fullChain: true };
   const fullChain = buffer[0].seq === 1 && buffer[0].prevHash === 'GENESIS';
   let prev = buffer[0].prevHash;

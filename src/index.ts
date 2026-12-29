@@ -31,6 +31,7 @@ import { WorkstationPlatform } from './scene/WorkstationPlatform.ts';
 import {
   askLiveAssistant,
   invokeMcpNamespace,
+  recordConversationTurn,
 } from './services/AssistantClient.ts';
 import {
   addTask,
@@ -113,6 +114,8 @@ class AloHangarScene extends xb.Script {
   private hoveredHandedness: xb.Handedness = xb.Handedness.NONE;
   private hoveredControllerObj: THREE.Object3D | null = null;
   private lastTeleportMs = 0;
+  private lastCommandNorm = '';
+  private lastCommandAt = 0;
   private speedMultiplier = 1.0;
   private autoOrbit = true;
   private orbitAngle = 0;
@@ -759,23 +762,36 @@ class AloHangarScene extends xb.Script {
     const text = rawText.trim();
     if (!text) return;
 
+    // Hard duplicate-submission guard (prevents rapid voice/UI double fires)
+    const normCmd = text.toLowerCase().replace(/\s+/g, ' ').trim();
+    const nowMs = Date.now();
+    if (normCmd === this.lastCommandNorm && nowMs - this.lastCommandAt < 2500) {
+      return;
+    }
+    this.lastCommandNorm = normCmd;
+    this.lastCommandAt = nowMs;
+
     const bn = isBanglaText(text) || this.voiceAgent.getLang() === 'bn-BD';
     this.chatPanel.pushUserMessage(text);
     this.voiceAgent.setStatus('executing');
     const q = text.toLowerCase();
 
-    const finish = (reply: string, speakReply = true) => {
+    const finish = (reply: string, speakReply = true, alreadyPersisted = false) => {
       let finalReply = reply.trim();
       if (!this.hasIntroducedZara) {
         this.hasIntroducedZara = true;
         const alreadyIntroduced =
           finalReply.includes('জারা বলছি') || /zara,\s*alamin/i.test(finalReply);
-        if (!alreadyIntroduced) {
+        if (!alreadyIntroduced && !alreadyPersisted) {
           const intro = bn
             ? 'আমি আলামিন অ্যাসিস্ট্যান্ট জারা বলছি। '
             : "I am Zara, Alamin's assistant. ";
           finalReply = `${intro}${finalReply}`;
         }
+      }
+      if (!alreadyPersisted) {
+        void recordConversationTurn({ role: 'owner', text, lang: this.voiceAgent.getLang() });
+        void recordConversationTurn({ role: 'assistant', text: finalReply, lang: this.voiceAgent.getLang() });
       }
       this.chatPanel.streamMessage(finalReply);
       if (speakReply) {
@@ -816,22 +832,11 @@ class AloHangarScene extends xb.Script {
       );
       return;
     }
-    if (
-      q === 'hi' ||
-      q === 'hello' ||
-      q === 'hey' ||
-      q === 'status' ||
-      q === 'bot status' ||
-      q === 'zara status' ||
-      q.includes('হ্যালো') ||
-      q.includes('হাই') ||
-      q.includes('কেমন আছো') ||
-      q.includes('কি অবস্থা')
-    ) {
+    if (q === 'status' || q === 'bot status' || q === 'zara status') {
       finish(
         bn
-          ? 'আমি প্রস্তুত। আপনি যা চান বাংলায় বা ইংরেজিতে বলুন — আমি অটোমেটিক কাজ করে দেব।'
-          : 'I am ready. Speak normally in Bangla or English and I will handle it automatically.',
+          ? 'আমি প্রস্তুত আলামিন। আপনি স্বাভাবিকভাবে বাংলায় বা ইংরেজিতে বলুন — আমি কাজ করে আপডেট জানাব।'
+          : 'I am ready, Alamin. Speak naturally in Bangla or English and I will handle it and update you.',
       );
       return;
     }
@@ -1050,16 +1055,19 @@ class AloHangarScene extends xb.Script {
 
     const runLiveAssistant = (promptText: string) => {
       const locked = this.hud.getLockedProject();
+      const firstTurn = !this.hasIntroducedZara;
       this.hud.showAssistantCard({
-        label: bn ? 'ALO AI · লাইভ কাজ করছে...' : 'ALO AI · Working...',
+        label: bn ? 'জারা · চিন্তা করছি...' : 'Zara · Working...',
         answer: bn
-          ? 'Gemini ও Google Search থেকে আসল তথ্য আনা হচ্ছে...'
-          : 'Querying live Gemini + Google Search grounding...',
+          ? 'আপনার আগের কথাবার্তা ও লং-টার্ম মেমোরি মিলিয়ে উত্তর তৈরি করছি...'
+          : 'Checking your conversation history and long-term memory...',
       });
       void askLiveAssistant({
         prompt: promptText,
         lang: this.voiceAgent.getLang(),
         lockedProjectId: locked?.id ?? null,
+        conversationId: 'zara-main',
+        isFirstTurn: firstTurn,
       }).then((res) => {
         if (!res.ok) {
           this.hud.showAssistantCard({
@@ -1067,7 +1075,7 @@ class AloHangarScene extends xb.Script {
             answer: res.answer,
             isError: true,
           });
-          finish(res.spokenSummary);
+          finish(res.spokenSummary, true, true);
           return;
         }
         const tagMap: Record<string, string> = {
@@ -1075,36 +1083,35 @@ class AloHangarScene extends xb.Script {
           news: 'Latest News · Live',
           search: 'Web Search · Live',
           coding: 'Coding · Gemini Helium',
-          general: 'ALO AI · Live',
+          general: 'জারা · ALO AI',
         };
+        const memBadge = res.memorySaved?.mcpAuthorized
+          ? (res.memorySaved.savedFact ? ' · Saved to Memory MCP' : ' · Memory MCP')
+          : '';
         this.hud.showAssistantCard({
-          label: tagMap[res.intent ?? 'general'] ?? 'ALO AI · Live',
+          label: `${tagMap[res.intent ?? 'general'] ?? 'জারা · ALO AI'}${memBadge}`,
           answer: res.answer,
           sources: res.sources,
           directSearchUrl: res.directSearchUrl,
         });
-        finish(res.spokenSummary);
+        finish(res.spokenSummary, true, true);
       });
     };
 
     // 1.3 Live Hands-Free Ubuntu Server Telemetry, Health & Zero-Trust Policy Commands
     if (/(server|ubuntu)\s+(status|metrics|info|telemetry|stats|load)|list\s+servers|check\s+(cpu|ram|memory|uptime)|server\s+[ab]\b|সার্ভার(\s+এর)?\s*(স্ট্যাটাস|তথ্য|অবস্থা)|সিপিইউ|র‍্যাম|আপটাইম/.test(q)) {
       this.triggerCorePulse();
-      void Promise.all([fetchServerInventory(), fetchSystemMode()]).then(([inv, sys]) => {
-        const host = inv.servers.find((s) => s.id === 'runtime-host');
-        const mode = sys.mode?.toUpperCase() ?? 'STANDARD';
-        const lines = inv.servers.map((s) => {
-          if (s.id === 'runtime-host') {
-            return `• ${s.name}: ONLINE · ${s.cpuCores ?? '?'} cores · RAM ${s.ramUsedPct ?? '?'}% of ${s.ramTotalGb ?? '?'} GB`;
-          }
-          return `• ${s.name}: ${s.status} (${s.reportedSpec ?? 'unverified'})`;
-        }).join('\n');
+      void Promise.all([brahmaTelemetry(), brahmaStatusForVoice()]).then(([tel, status]) => {
+        const mode = status.health?.mode?.toUpperCase() ?? 'STANDARD';
+        const ramPct = status.health?.memUsedPct ?? '?';
+        const entries = Object.entries(tel.telemetry || {}).slice(0, 8);
+        const lines = entries.map(([k, v]) => `• ${k}: ${JSON.stringify(v.value)} [${v.status} ← ${v.source}]`).join('\n');
         const summary = bn
-          ? `অ্যাক্টিভ হোস্ট অনলাইন। সিপিইউ ${host?.cpuCores ?? '?'} কোর, র‍্যাম ব্যবহার ${host?.ramUsedPct ?? '?'}%, মোড ${mode}। সার্ভার এ ও বি ফ্রেশ অডিটের অপেক্ষায় এবং অটো-ফেইলওভার বন্ধ আছে।`
-          : `Active host is online in ${mode} mode with ${host?.cpuCores ?? '?'} CPU cores and ${host?.ramUsedPct ?? '?'}% RAM used. Server A and B are pending fresh audit, and auto-failover is disabled.`;
+          ? `অ্যাক্টিভ হোস্ট অনলাইন। র‍্যাম ব্যবহার ${ramPct}%, মোড ${mode}। সার্ভার এ ও বি পেয়ারিং/লাইভ অডিটের অপেক্ষায় রয়েছে।`
+          : `Active host is online in ${mode} mode with ${ramPct}% RAM used. Live telemetry pulled from the canonical Brahma backend; Server A/B are pending pairing.`;
         this.hud.showAssistantCard({
           label: `Zara · Ubuntu Server Telemetry (${mode})`,
-          answer: `${summary}\n\n${lines}`,
+          answer: `${summary}\n\n${lines || 'No telemetry fields returned.'}`,
         });
         finish(summary);
       }).catch(() => {
@@ -1115,22 +1122,18 @@ class AloHangarScene extends xb.Script {
 
     if (/(server|ubuntu|system|api)\s+health|is\s+server\s+(up|ready|ok)|check\s+readiness|সার্ভার\s+হেলথ|হেলথ\s+চেক/.test(q)) {
       this.triggerCorePulse();
-      void Promise.all([
-        fetch('/api/health').then((r) => r.json() as Promise<{ status?: string; uptimeSec?: number }>),
-        fetch('/api/ready').then((r) => r.json() as Promise<{ ready?: boolean; auditValid?: boolean }>),
-      ]).then(([h, rdy]) => {
-        const up = h.uptimeSec ?? 0;
-        const okAll = h.status === 'ok' && rdy.ready !== false;
+      void Promise.all([brahmaHealth(), brahmaAudit()]).then(([h, aud]) => {
+        const okAll = h.status === 'ok' && aud.chain.ok;
         const summary = bn
           ? (okAll
-            ? `সার্ভার হেলথ ওকে। আপটাইম ${up} সেকেন্ড এবং অডিট চেইন বৈধ রয়েছে।`
-            : `সতর্কতা! সার্ভার রেডিনেস চেক ব্যর্থ হয়েছে।`)
+            ? `সার্ভার হেলথ ওকে। র‍্যাম ব্যবহার ${h.memUsedPct}%, মোড ${h.mode.toUpperCase()} এবং অডিট চেইন (${aud.chain.count} এন্ট্রি) বৈধ রয়েছে।`
+            : `সতর্কতা! সার্ভার হেলথ বা অডিট চেইন চেকে সমস্যা পাওয়া গেছে।`)
           : (okAll
-            ? `Server health is OK. Uptime ${up} seconds and audit chain integrity is valid.`
-            : `Warning! Server readiness check reported an issue.`);
+            ? `Server health is OK. RAM usage ${h.memUsedPct}% in ${h.mode.toUpperCase()} mode, and the hash-chained audit ledger (${aud.chain.count} events) is valid.`
+            : `Warning! Server health or audit chain check reported an issue.`);
         this.hud.showAssistantCard({
           label: `Zara · Ubuntu Health (${okAll ? 'OK' : 'WARN'})`,
-          answer: `${summary}\n\n• /api/health: ${h.status ?? 'unknown'}\n• /api/ready: ${String(rdy.ready)}\n• Audit Valid: ${String(rdy.auditValid)}`,
+          answer: `${summary}\n\n• /api/brahma/health: ${h.status} · RAM ${h.memUsedPct}% · mode ${h.mode}\n• /api/brahma/audit: chain ok=${String(aud.chain.ok)} (${aud.chain.count} events)`,
           isError: !okAll,
         });
         finish(summary);
@@ -1140,46 +1143,78 @@ class AloHangarScene extends xb.Script {
       return;
     }
 
-    // Zero-Trust Policy-Gated Ubuntu Operations (never runs unapproved shell commands!)
-    const ubuntuActionMatch: Array<{ re: RegExp; action: string; target: string; label: string }> = [
-      { re: /restart\s+(app|server|service|ubuntu|daemon)|রিস্টার্ট(\s+করো)?/, action: 'restart_application', target: 'alo-ubuntu-service', label: 'Restart Application' },
-      { re: /deploy\s+(prod|production|server|live)|প্রোডাকশন\s+ডিপ্লয়|ডিপ্লয়\s+করো/, action: 'deploy_production', target: 'production', label: 'Deploy Production' },
-      { re: /(modify|change|open|close|update)\s+(firewall|ufw)|ফায়ারওয়াল/, action: 'modify_firewall', target: 'ufw', label: 'Modify Firewall (UFW)' },
-      { re: /(change|edit|modify)\s+ssh|এসএসএইচ\s+কনফিগ/, action: 'change_ssh_config', target: 'sshd_config', label: 'Change SSH Config' },
-      { re: /install\s+(package|dependency|apt|npm|pip)|প্যাকেজ\s+ইনস্টল/, action: 'install_dependency', target: 'ubuntu-packages', label: 'Install Dependency' },
-      { re: /delete\s+(database|db|prod|production)|ডেটাবেস\s+ডিলিট|প্রোডাকশন\s+ফাইল\s+ডিলিট/, action: 'delete_database', target: 'production-db', label: 'Delete Database' },
+    // Emergency Kill Switch via voice (safe-stop all agents, MCP, A2A, browser sessions)
+    if (/(emergency\s+)?kill\s*switch|stop\s+all\s+agents|halt\s+all\s+agents|কিল\s*সুইচ|সব\s+এজেন্ট\s+বন্ধ/.test(q)) {
+      this.triggerCorePulse();
+      void brahmaKillSwitchActivate(`Voice command: ${text}`).then((res) => {
+        const msg = bn
+          ? `জরুরি কিল সুইচ সক্রিয় করা হয়েছে। সব এজেন্ট, A2A, MCP ও ব্রাউজার সেশন থামানো হয়েছে।`
+          : `Emergency kill switch activated. All agents, A2A delegation, MCP invocations, and browser sessions are halted.`;
+        this.hud.showAssistantCard({
+          label: `Zara · Emergency Kill Switch (${res.state.active ? 'ACTIVE' : 'OFF'})`,
+          answer: `${msg}\n\n• Reason: ${res.state.reason}`,
+          isError: true,
+        });
+        finish(msg);
+      }).catch((e: unknown) => {
+        finish(bn ? 'কিল সুইচ সক্রিয় করা যায়নি।' : `Could not activate kill switch: ${e instanceof Error ? e.message : 'auth required'}`);
+      });
+      return;
+    }
+
+    // Independent deterministic verification via voice
+    if (/run\s+(independent\s+)?verification|independent\s+verify|security\s+verify|ভেরিফিকেশন\s+চালাও/.test(q)) {
+      this.triggerCorePulse();
+      void brahmaRunIndependentVerify().then((res) => {
+        const rep = res.report;
+        const okAll = rep.failed === 0;
+        const msg = bn
+          ? `স্বতন্ত্র নিরাপত্তা যাচাই সম্পন্ন: ${rep.passed}/${rep.checks.length}টি পাস, ${rep.failed}টি ফেল।`
+          : `Independent security verification complete: ${rep.passed} of ${rep.checks.length} passed, ${rep.failed} failed.`;
+        const detail = rep.checks.map((c) => `${c.status === 'PASS' ? '✓' : '✗'} ${c.id} ${c.name}: ${c.evidence}`).join('\n');
+        this.hud.showAssistantCard({
+          label: `Brahma · Independent Verification (${rep.passed}/${rep.checks.length})`,
+          answer: `${msg}\n\n${detail}`,
+          isError: !okAll,
+        });
+        finish(msg);
+      }).catch((e: unknown) => {
+        finish(bn ? 'ভেরিফিকেশন চালানো যায়নি।' : `Independent verification failed: ${e instanceof Error ? e.message : 'auth required'}`);
+      });
+      return;
+    }
+
+    // Zero-Trust Policy-Gated Ubuntu Operations (dry-run classify only — never runs unapproved shell commands!)
+    const ubuntuActionMatch: Array<{ re: RegExp; cmd: string; label: string }> = [
+      { re: /restart\s+(app|server|service|ubuntu|daemon)|রিস্টার্ট(\s+করো)?/, cmd: 'restart service', label: 'Restart Application' },
+      { re: /deploy\s+(prod|production|server|live)|প্রোডাকশন\s+ডিপ্লয়|ডিপ্লয়\s+করো/, cmd: 'deploy production', label: 'Deploy Production' },
+      { re: /(modify|change|open|close|update)\s+(firewall|ufw)|ফায়ারওয়াল/, cmd: 'modify firewall', label: 'Modify Firewall (UFW)' },
+      { re: /(change|edit|modify)\s+ssh|এসএসএইচ\s+কনফিগ/, cmd: 'change ssh config', label: 'Change SSH Config' },
+      { re: /install\s+(package|dependency|apt|npm|pip)|প্যাকেজ\s+ইনস্টল/, cmd: 'install package', label: 'Install Dependency' },
+      { re: /delete\s+(database|db|prod|production)|ডেটাবেস\s+ডিলিট|প্রোডাকশন\s+ফাইল\s+ডিলিট/, cmd: 'delete database', label: 'Delete Database' },
     ];
     const matchedPolicy = ubuntuActionMatch.find((m) => m.re.test(q));
     if (matchedPolicy) {
       this.triggerCorePulse();
-      void evaluateSecurityPolicy({
-        action: matchedPolicy.action,
-        role: 'owner',
-        target: matchedPolicy.target,
-        promptText: text,
-      }).then((res) => {
-        let msg = '';
-        if (res.allowed) {
-          msg = bn
-            ? `পলিসি অনুযায়ী '${matchedPolicy.label}' অনুমোদিত হয়েছে।`
-            : `'${matchedPolicy.label}' is allowed by Zero-Trust policy.`;
-        } else if (res.requiresApproval) {
-          msg = bn
-            ? `'${matchedPolicy.label}' সরাসরি চালানো যাবে না — ওনার অনুমোদনের জন্য ব্রহ্মা Approvals কিউতে পাঠানো হয়েছে।`
-            : `'${matchedPolicy.label}' requires owner approval. I queued it in the Brahma Approvals panel and did not execute it.`;
-        } else {
-          msg = bn
-            ? `নিরাপত্তার কারণে '${matchedPolicy.label}' ব্লক করা হয়েছে: ${res.reason}`
-            : `Blocked '${matchedPolicy.label}' by Zero-Trust policy: ${res.reason}`;
-        }
+      void brahmaExecute(matchedPolicy.cmd, true).then((res) => {
+        const preview = (res.preview ?? {}) as { level?: string; reason?: string; decision?: string; actionClass?: string };
+        const level = String(preview.level ?? preview.decision ?? 'approval');
+        const reason = String(preview.reason ?? 'Requires Zero-Trust gateway check.');
+        const isBlocked = level === 'blocked' || level === 'deny' || level === 'forbidden';
+        const isAllowed = level === 'auto' || level === 'allow' || level === 'allowed';
+        const msg = isAllowed
+          ? (bn ? `ড্রাই-রান অনুযায়ী '${matchedPolicy.label}' অনুমোদিত।` : `Dry-run check: '${matchedPolicy.label}' is allowed by policy.`)
+          : isBlocked
+            ? (bn ? `নিরাপত্তার কারণে '${matchedPolicy.label}' ব্লক করা হয়েছে: ${reason}` : `Blocked '${matchedPolicy.label}' by Zero-Trust policy: ${reason}`)
+            : (bn ? `'${matchedPolicy.label}' সরাসরি চালানো হবে না — ওনার অনুমোদনের প্রয়োজন। ব্রহ্মা ড্যাশবোর্ড থেকে Execute করে কিউতে পাঠান।` : `'${matchedPolicy.label}' requires explicit owner approval. I ran a dry-run check only and did not execute or create a stray approval record.`);
         this.hud.showAssistantCard({
-          label: `Zara · Policy Gate (${res.decision})`,
-          answer: `${msg}\n\n• Action: ${matchedPolicy.action}\n• Target: ${matchedPolicy.target}\n• Reason: ${res.reason}`,
-          isError: !res.allowed && !res.requiresApproval,
+          label: `Zara · Policy Dry-Run (${level})`,
+          answer: `${msg}\n\n• Command: ${matchedPolicy.cmd}\n• Preview: ${JSON.stringify(preview, null, 2)}`,
+          isError: isBlocked,
         });
         finish(msg);
       }).catch(() => {
-        finish(bn ? 'সিকিউরিটি পলিসি চেক ব্যর্থ হয়েছে।' : 'Security policy evaluation failed.');
+        finish(bn ? 'সিকিউরিটি পলিসি চেক ব্যর্থ হয়েছে।' : 'Security policy dry-run check failed.');
       });
       return;
     }
@@ -1192,12 +1227,14 @@ class AloHangarScene extends xb.Script {
     }
 
     if (/verify audit|check audit|audit integrity|অডিট চেক|অডিট ভেরিফাই/.test(q)) {
-      void verifyAuditIntegrity().then((res) => {
-        const msg = res.valid
-          ? (bn ? `অডিট লেজার সম্পূর্ণ অক্ষত রয়েছে। মোট ${res.checked}টি এন্ট্রি যাচাই হয়েছে।` : `Audit ledger verified intact. ${res.checked} hash-chained entries checked.`)
-          : (bn ? `সতর্কতা! অডিট লেজারে অসামঞ্জস্য পাওয়া গেছে: ${res.reason ?? 'unknown'}` : `Alert! Audit chain verification failed: ${res.reason ?? 'unknown'}`);
-        this.hud.showAssistantCard({ label: 'Brahma · Audit Integrity', answer: msg, isError: !res.valid });
+      void brahmaAudit().then((res) => {
+        const msg = res.chain.ok
+          ? (bn ? `অডিট লেজার সম্পূর্ণ অক্ষত রয়েছে। মোট ${res.chain.count}টি এন্ট্রি যাচাই হয়েছে।` : `Audit ledger verified intact. ${res.chain.count} hash-chained entries checked.`)
+          : (bn ? `সতর্কতা! অডিট লেজারে অসামঞ্জস্য পাওয়া গেছে।` : `Alert! Audit chain verification failed.`);
+        this.hud.showAssistantCard({ label: 'Brahma · Audit Integrity', answer: msg, isError: !res.chain.ok });
         finish(msg);
+      }).catch(() => {
+        finish(bn ? 'অডিট লেজার যাচাই করা যায়নি।' : 'Could not verify audit ledger.');
       });
       return;
     }
@@ -1206,47 +1243,51 @@ class AloHangarScene extends xb.Script {
       (q.includes('ইকো মোড') ? ['eco mode', 'eco'] : q.includes('স্ট্যান্ডার্ড মোড') ? ['standard mode', 'standard'] : q.includes('ইনটেনসিভ মোড') ? ['intensive mode', 'intensive'] : null);
     if (modeMatch) {
       const targetMode = modeMatch[1] as 'eco' | 'standard' | 'intensive';
-      void updateSystemMode(targetMode).then((res) => {
-        const msg = res.ok
-          ? (bn ? `সিস্টেম অপারেটিং মোড ${targetMode.toUpperCase()} তে পরিবর্তন করা হয়েছে।` : `Operating mode switched to ${targetMode.toUpperCase()}.`)
-          : (bn ? 'অপারেটিং মোড পরিবর্তন করা যায়নি।' : 'Could not update operating mode.');
-        this.hud.showAssistantCard({ label: 'Brahma · Operating Mode', answer: msg, isError: !res.ok });
+      void brahmaSetMode(targetMode).then(() => {
+        const msg = bn ? `সিস্টেম অপারেটিং মোড ${targetMode.toUpperCase()} তে পরিবর্তন করা হয়েছে।` : `Operating mode switched to ${targetMode.toUpperCase()}.`;
+        this.hud.showAssistantCard({ label: 'Brahma · Operating Mode', answer: msg });
+        finish(msg);
+      }).catch(() => {
+        const msg = bn ? 'অপারেটিং মোড পরিবর্তন করা যায়নি।' : 'Could not update operating mode.';
+        this.hud.showAssistantCard({ label: 'Brahma · Operating Mode', answer: msg, isError: true });
         finish(msg);
       });
       return;
     }
 
     if (/\b(pending\s+)?approvals?\b|অনুমোদন/.test(q) && !q.includes('policy')) {
-      void fetchSecurityOverview().then((ov) => {
-        if (!ov) {
-          const err = bn ? 'সিকিউরিটি ওভারভিউ পাওয়া যায়নি।' : 'Unable to fetch security overview.';
-          this.hud.showAssistantCard({ label: 'Brahma · Approvals', answer: err, isError: true });
-          finish(err);
-          return;
-        }
+      void brahmaApprovals().then((ov) => {
         const pending = ov.approvals.filter((a) => a.status === 'pending');
         const detail = pending.length
-          ? pending.slice(0, 6).map((a) => `• ${a.action} → ${a.target} (${a.reason})`).join('\n')
+          ? pending.slice(0, 6).map((a) => `• [${a.level}] ${a.action} — ${a.rationale}`).join('\n')
           : (bn ? 'এই মুহূর্তে কোনো অনুমোদন অপেক্ষমাণ নেই।' : 'No pending approvals right now.');
         this.hud.showAssistantCard({ label: `Brahma · Approvals (${pending.length})`, answer: detail });
         finish(bn ? `মোট ${pending.length}টি অনুমোদন অপেক্ষমাণ আছে।` : `There are ${pending.length} pending approvals.`);
+      }).catch(() => {
+        const err = bn ? 'অনুমোদন তালিকা পাওয়া যায়নি।' : 'Unable to fetch pending approvals.';
+        this.hud.showAssistantCard({ label: 'Brahma · Approvals', answer: err, isError: true });
+        finish(err);
       });
       return;
     }
 
     if (/hardware safety|check esp32|hc-sr04|esp32.*5v|হার্ডওয়্যার সেফটি/.test(q)) {
       const hasDivider = /divider|ডিভাইডার/.test(q);
-      void validateHardwareSafety({ boardId: 'esp32', sensorId: 'hc-sr04', hasVoltageDivider: hasDivider }).then((res) => {
-        const warnings = res.warnings.length ? `\n\n${res.warnings.map((w) => `• ${w}`).join('\n')}` : '';
-        const summary = res.safe
-          ? (bn ? `ভোল্টেজ ডিভাইডার সহ ESP32 ও HC-SR04 নিরাপদ (${res.classification})।` : `ESP32 + HC-SR04 with voltage divider is ${res.classification}.`)
-          : (bn ? `নিরাপত্তা সতর্কতা! ভোল্টেজ ডিভাইডার ছাড়া ESP32 (3.3V) ও 5V HC-SR04 সরাসরি সংযোগ ব্লক করা হয়েছে।` : `Safety block! Direct ESP32 (3.3V) to 5V HC-SR04 wiring is blocked without a voltage divider.`);
+      void brahmaHardwareCheck('esp32', 'hc-sr04', hasDivider).then((res) => {
+        const safe = res.check.level === 'safe' || res.check.level === 'ok';
+        const issues = res.check.issues.length ? `\n\n${res.check.issues.map((w) => `• ${w}`).join('\n')}` : '';
+        const conflicts = res.pinConflicts.length ? `\n${res.pinConflicts.map((w) => `• ${w}`).join('\n')}` : '';
+        const summary = safe
+          ? (bn ? `ভোল্টেজ ডিভাইডার সহ ESP32 ও HC-SR04 নিরাপদ (${res.check.level})।` : `ESP32 + HC-SR04 with voltage divider is ${res.check.level}.`)
+          : (bn ? `নিরাপত্তা সতর্কতা! ভোল্টেজ ডিভাইডার ছাড়া ESP32 (3.3V) ও 5V HC-SR04 সরাসরি সংযোগ নিরাপদ নয় (${res.check.level})।` : `Safety warning! ESP32 (3.3V) to 5V HC-SR04 wiring is classified as ${res.check.level}.`);
         this.hud.showAssistantCard({
-          label: `Brahma · Hardware Safety (${res.classification})`,
-          answer: `${summary}${warnings}`,
-          isError: !res.safe,
+          label: `Brahma · Hardware Safety (${res.check.level})`,
+          answer: `${summary}${issues}${conflicts}\n\n${res.guidance}`,
+          isError: !safe,
         });
         finish(summary);
+      }).catch(() => {
+        finish(bn ? 'হার্ডওয়্যার সেফটি চেক ব্যর্থ হয়েছে।' : 'Hardware safety check failed.');
       });
       return;
     }
