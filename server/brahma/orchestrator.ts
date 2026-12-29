@@ -7,7 +7,7 @@
 import crypto from 'node:crypto';
 import type { BrahmaIdentity, ExecutionRecord, ExecutionStep } from './types.ts';
 import { authorize, classifyCommand } from './policy.ts';
-import { scanPromptInjection, redactSecrets, issueCapabilityToken, capabilityIssuanceEnabled } from './securityGateway.ts';
+import { scanPromptInjection, redactSecrets } from './securityGateway.ts';
 import { createApproval } from './approvals.ts';
 import { audit } from './audit.ts';
 import { getHealthSnapshot, setMode } from './health.ts';
@@ -75,13 +75,9 @@ export function executeCommand(identity: BrahmaIdentity, rawCommand: string, opt
   const t3 = Date.now();
   const h = getHealthSnapshot();
   steps.push(step('verify', 'Verify service', 'done', `Post-check: status ${h.status}, RAM ${h.memUsedPct}%.`, Date.now() - t3));
-  // Fail-closed: without a configured HMAC secret no capability token exists.
-  // The action still completed deterministically above; the record says so.
-  if (!capabilityIssuanceEnabled()) {
-    return finish('completed', `Allowed by ${auth.rule.id} (${auth.rule.level}); executed deterministically; verified healthy=${h.status}.`, `${result} No capability token issued: BRAHMA_HMAC_SECRET is not configured.`);
-  }
-  const token = issueCapabilityToken(command, 'auto');
-  return finish('completed', `Allowed by ${auth.rule.id} (${auth.rule.level}); executed deterministically; verified healthy=${h.status}.`, `${result} Capability token (scoped, 5m): ${token.slice(0, 10)}…`);
+  // Auto-level actions run in-process and need no capability token: tokens authorize
+  // privileged execution only, and no token is minted or returned here.
+  return finish('completed', `Allowed by ${auth.rule.id} (${auth.rule.level}); executed deterministically; verified healthy=${h.status}.`, result);
 }
 
 export function classifyPreview(command: string) {

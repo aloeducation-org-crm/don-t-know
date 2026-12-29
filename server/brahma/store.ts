@@ -19,7 +19,7 @@ export const STORE_VERSION = 2;
 export interface ConversationMsg { ts: string; role: 'owner' | 'assistant' | 'system'; text: string }
 export interface Conversation { id: string; title: string; lang: 'bn-BD' | 'en-US'; messages: ConversationMsg[]; createdAt: string; updatedAt: string }
 export interface AgentTask { id: string; title: string; agentId: string; status: 'queued' | 'running' | 'waiting-approval' | 'completed' | 'failed' | 'cancelled' | 'rolled-back'; steps: string[]; result: string; evidence: string; createdAt: string; updatedAt: string }
-export interface Device { id: string; platform: 'windows' | 'android' | 'ubuntu-agent' | 'server-b'; name: string; secretHash: string; status: 'paired' | 'revoked'; lastSeenAt?: string; info: Record<string, unknown>; createdAt: string }
+export interface Device { id: string; platform: 'windows' | 'android' | 'ubuntu-agent' | 'server-b'; name: string; secretHash: string; status: 'paired' | 'revoked'; /** Highest heartbeat timestamp (ms) accepted; replays at or below it are refused. */ lastProofTs?: number; lastSeenAt?: string; info: Record<string, unknown>; createdAt: string }
 export interface ServerReport { deviceId: string; ts: string; telemetry: Record<string, unknown> }
 export interface CustomerSession { id: string; createdAt: string; messages: ConversationMsg[] }
 export interface BackupRecord { id: string; ts: string; kind: 'snapshot' | 'restic'; ok: boolean; file?: string; sha256?: string; detail: string }

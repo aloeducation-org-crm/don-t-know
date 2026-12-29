@@ -801,7 +801,7 @@ app.use(
 // ALO BRAHMA Phase 1 Foundation — Security Gateway, Audit, Orchestrator,
 // Approvals, Memory Engine, Skill Crucible registry, Hardware core.
 app.use('/api/brahma', createBrahmaRouter());
-app.get('/.well-known/agent.json', (req, res) => res.json(agentCard(`${req.protocol}://${req.get('host')}`)));
+app.get('/.well-known/agent.json', (_req, res) => res.json(agentCard()));
 
 // ---------- Boot Vite Middleware (Dev) or Static dist/ (Prod) ----------
 async function start() {

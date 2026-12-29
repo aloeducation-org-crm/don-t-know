@@ -27,6 +27,7 @@
     "test:platform:tokens": "tsx tests/platform-tokens.test.ts",
     "test:platform:persistence": "tsx tests/platform-persistence.test.ts",
     "test:platform:adapters": "tsx tests/platform-dashboard-adapters.test.ts",
+    "test:platform:approvals": "tsx tests/platform-approvals.test.ts",
     "test": "tsx tests/run-all.ts"
   },
   "dependencies": {

@@ -53,10 +53,17 @@ export type ApprovalRequest = {
   level: PermissionLevel;
   rationale: string;
   payload: Record<string, unknown>;
-  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  /** Pending requests expire at this time. */
+  expiresAt: string;
+  /** SHA-256 over the canonical {action, payload}. Execution is refused if it differs. */
+  payloadHash: string;
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'executed';
   decidedAt?: string;
   decidedBy?: string;
   note?: string;
+  /** Execution window end for an approved request. */
+  approvedUntil?: string;
+  executedAt?: string;
 };
 
 export type AuditEvent = {

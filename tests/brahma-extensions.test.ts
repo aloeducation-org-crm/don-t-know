@@ -206,6 +206,12 @@ async function main() {
       const goodProof = crypto.createHmac('sha256', goodHash).update(`${pair.deviceId}.${goodTs}`).digest('hex');
       const hbRes = await fetch(`${base2}/servers/heartbeat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId: pair.deviceId, ts: goodTs, proof: goodProof }) });
       check('companions: valid proof heartbeat 200', hbRes.status === 200);
+      const replayHb = await fetch(`${base2}/servers/heartbeat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId: pair.deviceId, ts: goodTs, proof: goodProof }) });
+      check('companions: replayed heartbeat proof refused 401', replayHb.status === 401);
+      const freshTs = String(Date.now() + 1);
+      const freshProof = crypto.createHmac('sha256', goodHash).update(`${pair.deviceId}.${freshTs}`).digest('hex');
+      const freshHb = await fetch(`${base2}/servers/heartbeat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId: pair.deviceId, ts: freshTs, proof: freshProof }) });
+      check('companions: newer timestamp heartbeat accepted 200', freshHb.status === 200);
       const badRes = await hb('deadbeef'.repeat(8));
       check('companions: wrong proof 401', badRes.status === 401);
       await fetch(`${base2}/servers/revoke`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId: pair.deviceId }) });

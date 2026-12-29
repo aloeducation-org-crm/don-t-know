@@ -60,7 +60,11 @@ export function checkProof(deviceId: string, ts: string, proof: string): { ok: b
   const exp = expectedProof(deviceId, dev.secretHash, ts);
   const a = Buffer.from(exp); const b = Buffer.from(String(proof || ''));
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return { ok: false, reason: 'Invalid HMAC proof.' };
+  // Replay guard: each accepted proof must carry a strictly newer timestamp than the last one accepted for this device.
+  if (dev.lastProofTs !== undefined && t <= dev.lastProofTs) return { ok: false, reason: 'Replayed heartbeat proof (timestamp not newer than last accepted).' };
+  dev.lastProofTs = t;
   dev.lastSeenAt = new Date().toISOString();
+  touch();
   return { ok: true, reason: 'HMAC proof verified.' };
 }
 

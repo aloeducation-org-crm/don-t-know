@@ -24,6 +24,7 @@ const SUITES = [
   'tests/platform-server.test.ts',
   'tests/platform-tokens.test.ts',
   'tests/platform-persistence.test.ts',
+  'tests/platform-approvals.test.ts',
   'tests/platform-dashboard-adapters.test.ts',
 ];
 

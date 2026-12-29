@@ -100,6 +100,7 @@ async function main() {
     for (const rt of brahmaRoutes) {
       const probePath = sample(rt.path);
       if (isPublicBrahmaRoute(rt.method, probePath)) { brahmaPublic.push(`${rt.method} ${rt.path}`); continue; }
+      if (rt.path === '/servers/heartbeat') continue; // agent class: checked separately below
       const r = await http(B, rt.method, `/api/brahma${probePath}`);
       if (r.status !== 401 || r.json.code !== 'AUTH_REQUIRED') {
         brahmaGuardFailures++;
@@ -107,7 +108,17 @@ async function main() {
       }
     }
     check('inventory: every non-public BRAHMA route refuses anonymous callers (AUTH_REQUIRED)', brahmaGuardFailures === 0, `failures=${brahmaGuardFailures}`);
-    check('inventory: public BRAHMA allowlist is exactly the reviewed set', brahmaPublic.length === PUBLIC_BRAHMA_ROUTES.length && brahmaPublic.length === 10, `public=${brahmaPublic.join(', ')}`);
+    check('inventory: public BRAHMA allowlist is exactly the reviewed set', brahmaPublic.length === PUBLIC_BRAHMA_ROUTES.length && brahmaPublic.length === 8, `public=${brahmaPublic.join(', ')}`);
+    // Agent-class routes (paired devices) are not owner-gated, so they are excluded above. Each must still
+    // refuse an anonymous, unproven device request with a device-level 401 (never a 2xx).
+    const { AGENT_BRAHMA_ROUTES, isAgentBrahmaRoute } = await import('../server/brahma/router.ts');
+    let agentFailures = 0;
+    for (const rt of brahmaRoutes) {
+      if (!isAgentBrahmaRoute(rt.method, sample(rt.path))) continue;
+      const r = await http(B, rt.method, `/api/brahma${sample(rt.path)}`, {});
+      if (r.status !== 401) { agentFailures++; console.log(`   agent route not refusing: ${rt.method} ${rt.path} -> ${r.status}`); }
+    }
+    check('inventory: agent-class routes refuse unproven device requests (401)', agentFailures === 0 && AGENT_BRAHMA_ROUTES.length === 1, `failures=${agentFailures}`);
 
     const zaraRoutes = parseRoutes('server/zaraCapabilities.ts', /\brouter\.(get|post|put|patch|delete)\('([^']+)'/g);
     check('inventory: parsed the zara router (25 routes)', zaraRoutes.length === 25, `count=${zaraRoutes.length}`);

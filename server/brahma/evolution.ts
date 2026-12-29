@@ -47,7 +47,8 @@ import { fileURLToPath } from 'node:url';
 import { audit, auditStats, verifyChain } from './audit.ts';
 import { authorize, classifyCommand } from './policy.ts';
 import { createApproval, listApprovals } from './approvals.ts';
-import { scanPromptInjection, verifyCapabilityToken, redactSecrets } from './securityGateway.ts';
+import { scanPromptInjection, redactSecrets } from './securityGateway.ts';
+import { authorizeApprovedExecution } from './approvals.ts';
 import { addMemory, listMemories } from './memoryEngine.ts';
 import { looksLikeCredential } from './securityGateway.ts';
 import { stageSkill, listSkills, scanSkill } from './skillCrucible.ts';
@@ -621,7 +622,7 @@ export async function applySelfEdit(identity: BrahmaIdentity, proposalId: string
   if (proposal.status !== 'proposed') return { ok: false, error: `Proposal is '${proposal.status}' — only a test-passed 'proposed' proposal can be applied.` };
   const action = `self-edit apply ${proposal.targetPath}`;
   if (!capabilityToken) {
-    const approval = createApproval(identity, action, 'approval', `Apply owner-approved self-edit ${proposal.id} to ${proposal.targetPath} (staged tsc PASS; post-apply re-verify + rollback armed).`, { proposalId: proposal.id, kind: 'self-edit-apply' });
+    const approval = createApproval(identity, action, 'approval', `Apply owner-approved self-edit ${proposal.id} to ${proposal.targetPath} (staged tsc PASS; post-apply re-verify + rollback armed).`, selfEditPayload(proposal));
     audit(identity.id, identity.role, 'evolution:self-edit-apply', 'denied', `Apply requested without capability token → approval ${approval.id} created (owner decision required).`);
     return { ok: false, needsApproval: true, approvalId: approval.id, error: `Owner approval required first. Approval ${approval.id} created — approve it (Approvals card), then retry apply with the issued capabilityToken.` };
   }
@@ -635,7 +636,7 @@ export async function applySelfEdit(identity: BrahmaIdentity, proposalId: string
   }
   const content = selfEditContent.get(proposal.id);
   if (content === undefined || sha256(content) !== proposal.contentHash) return { ok: false, error: 'Proposed content unavailable or hash mismatch (integrity refusal).' };
-  const tok = verifyCapabilityToken(String(capabilityToken), action, { consume: true });
+  const tok = authorizeApprovedExecution(String(capabilityToken), action, selfEditPayload(proposal));
   if (!tok.ok) {
     audit(identity.id, identity.role, 'evolution:self-edit-apply', 'denied', `Capability token refused for ${proposal.id}: ${tok.reason}`);
     return { ok: false, error: `Capability token refused: ${tok.reason}` };
@@ -691,7 +692,7 @@ export const PRIVILEGE_HANDLERS: PrivHandler[] = [
   { name: 'host:app.health', match: /health check|app.*health|health.*app/i, run: async (identity, _action, args) => await executeHostOperation(identity, 'app.health', args) },
 ];
 
-export function requestPrivilege(identity: BrahmaIdentity, input: { action: string; justification: string; ttlSec?: number }): {
+export function requestPrivilege(identity: BrahmaIdentity, input: { action: string; justification: string; ttlSec?: number; args?: Record<string, unknown> }): {
   ok: boolean; error?: string; record?: PrivilegeRecord; approvalId?: string;
 } {
   if (identity.role === 'guest') return { ok: false, error: 'Guests cannot request privilege.' };
@@ -708,7 +709,7 @@ export function requestPrivilege(identity: BrahmaIdentity, input: { action: stri
   }
   const justification = redactSecrets(String(input.justification || '')).slice(0, MAX_RATIONALE_CHARS);
   if (!justification) return { ok: false, error: 'justification required (the owner must see WHY elevation is needed)' };
-  const approval = createApproval(identity, action, rule.level, justification, { kind: 'privilege-request', ttlSec: Math.max(30, Math.min(3600, Math.floor(input.ttlSec || 300))) });
+  const approval = createApproval(identity, action, rule.level, justification, privilegePayload(input.args));
   const record: PrivilegeRecord = { id: newId('priv'), approvalId: approval.id, action, requestedBy: identity.id, justification, status: 'pending', createdAt: new Date().toISOString() };
   const store = getStore();
   store.privilegeRequests.push(record);
@@ -740,12 +741,13 @@ export async function executePrivileged(identity: BrahmaIdentity, input: { actio
     audit(identity.id, identity.role, 'privilege:execute', 'denied', `No registered host executor for '${action.slice(0, 120)}' — refused WITHOUT consuming the token (honest: deploy/install/firewall executors require Server A host tools + owner-approved procedures).`);
     return { ok: false, error: `No executor registered for this action in this environment. The request/approval/token flow is real, but host-level execution (deploy/install/firewall/service control) requires Server A host tooling under owner-approved procedures — not available here. Token NOT consumed; nothing was executed and nothing is claimed.` };
   }
-  const tok = verifyCapabilityToken(String(input.capabilityToken || ''), action, { consume: true });
+  const args = input.args && typeof input.args === 'object' ? input.args : {};
+  const tok = authorizeApprovedExecution(String(input.capabilityToken || ''), action, privilegePayload(args));
   if (!tok.ok) {
     audit(identity.id, identity.role, 'privilege:execute', 'denied', `Capability token refused for '${action.slice(0, 120)}': ${tok.reason}`);
     return { ok: false, error: `Capability token refused: ${tok.reason}` };
   }
-  const result = await handler.run(identity, action, input.args && typeof input.args === 'object' ? input.args : {});
+  const result = await handler.run(identity, action, args);
   const store = getStore();
   const rec = [...store.privilegeRequests].reverse().find((r) => r.action === action && r.status !== 'executed');
   if (rec) { rec.status = 'executed'; rec.executedAt = new Date().toISOString(); touch(); }
@@ -754,24 +756,29 @@ export async function executePrivileged(identity: BrahmaIdentity, input: { actio
 }
 
 // ---------------------------------------------------------------- A2A agent card (discovery only)
-export function agentCard(origin = ''): Record<string, unknown> {
+/** Immutable approval payload for a self-edit apply (proposal content is hash-locked). */
+export function selfEditPayload(p: { id: string; targetPath: string; baseHash: string; contentHash: string }): Record<string, unknown> {
+  return { kind: 'self-edit-apply', proposalId: p.id, targetPath: p.targetPath, baseHash: p.baseHash, contentHash: p.contentHash };
+}
+
+/** Immutable approval payload for a privilege request: the exact arguments the owner approved. */
+export function privilegePayload(args: unknown): Record<string, unknown> {
+  return { kind: 'privilege-request', args: args && typeof args === 'object' && !Array.isArray(args) ? args : {} };
+}
+
+/**
+ * Minimal, sanitized discovery card served anonymously at /agent-card and
+ * /.well-known/agent.json. It names the product and states that execution is
+ * gateway-mediated. It does not list tools, skills, paths, hosts or policy details;
+ * those require an owner token through the authenticated routes.
+ */
+export function agentCard(): Record<string, unknown> {
   return {
     name: 'ALO BRAHMA',
-    description: 'Owner-controlled AI assistant (gateway-mediated execution; mutations require owner approval). Discovery card only — calling any capability still passes the Security Gateway.',
+    description: 'Owner-controlled assistant. Privileged actions require owner approval through the Security Gateway.',
     version: '1.0.0',
-    protocol: 'A2A-style discovery card (/.well-known/agent.json); execution via MCP + REST gateway',
-    url: origin ? `${origin}/api/brahma` : '/api/brahma',
-    capabilities: {
-      tools: EVO_TOOLS.map((t) => t.name),
-      interactions: ['owner chat (REST/SSE)', 'task enqueue', 'self-edit proposal (staged test, owner-approved apply)', 'privilege request (owner-granted single-use token)', 'skill evolution (crucible-staged)'],
-      streaming: true,
-    },
-    skills: listSkills().map((s) => ({ name: s.manifest.name, status: s.status })),
-    security: {
-      executionModel: 'Security-Gateway mediated. The agent holds NO root/admin credentials, cannot self-grant privilege, and cannot edit security policy/audit/auth code (banned paths).',
-      authentication: 'Bearer owner/operator token, server-side only. Secrets never appear in this card.',
-    },
-    endpoints: { mcp: '/api/brahma/mcp', evolution: '/api/brahma/evolution/*', privilege: '/api/brahma/privilege/*' },
+    protocol: 'A2A-style discovery card',
+    authentication: 'Bearer owner/operator token (server-side only). Not described here.',
   };
 }
 

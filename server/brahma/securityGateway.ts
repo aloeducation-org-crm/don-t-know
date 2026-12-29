@@ -9,6 +9,8 @@ import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import type { BrahmaIdentity, BrahmaRole } from './types.ts';
 import { audit } from './audit.ts';
+import { DurableJsonStore } from './durableState.ts';
+import { stateFilePath } from './paths.ts';
 
 const OWNER_TOKEN = process.env.BRAHMA_OWNER_TOKEN || '';
 const OPERATOR_TOKEN = process.env.BRAHMA_OPERATOR_TOKEN || '';
@@ -167,66 +169,155 @@ export function resolveIdentity(req: Request): BrahmaIdentity {
 }
 
 /**
- * Capability token: short-lived, scoped to one action + approval. HMAC-SHA256.
- * Hardened (production gap closure):
- * - unique `jti` per token;
- * - single-use consumption: execution points call verify(..., {consume:true});
- *   a preview verify does NOT consume, so preview→execute still works, but
- *   replaying an already-executed token fails closed;
- * - owner revocation list (revoked jtis rejected everywhere);
- * - consumed/revoked entries pruned after exp.
- * Legacy tokens without jti still verify; consumption falls back to token hash.
+ * Capability tokens — durable lifecycle (single authority; see docs/security/).
+ *
+ * Token = base64url(claims) "." base64url(HMAC-SHA256(claims)). Claims:
+ *   v=2, jti (unique), action (exact scope), approvalId, aud (audience),
+ *   iat (ms), exp (s, <= iat + MAX_CAPABILITY_TTL_SEC), ph (payload hash or null),
+ *   sub (subject or null).
+ *
+ * State (brahma-capability-state.json, 0600, atomic, fail-closed):
+ *   - consumed: jti -> exp   (single-use / replay refusal)
+ *   - revoked:  jti -> exp   (owner revocation)
+ *   - epochMs: creation time of the state file. Tokens issued before the
+ *     epoch are refused, so deleting the state file cannot resurrect a
+ *     consumed or revoked token. Records are kept for the token lifetime plus
+ *     a grace period, then pruned.
+ * If the state file is unreadable, issuance and verification are refused.
+ * The file is never silently reset.
  */
-const consumedJti = new Map<string, number>();
-const revokedJti = new Map<string, number>();
-function pruneTokenMaps(now: number): void {
-  for (const [k, exp] of consumedJti) if (exp < now) consumedJti.delete(k);
-  for (const [k, exp] of revokedJti) if (exp < now) revokedJti.delete(k);
+/** Maximum capability lifetime. Raising it requires a documented security review. */
+export const MAX_CAPABILITY_TTL_SEC = 300;
+export const CAPABILITY_AUDIENCE = 'alo-brahma-exec';
+const CAPABILITY_GRACE_SEC = 120;
+
+type CapabilityState = { version: 1; epochMs: number; consumed: Record<string, number>; revoked: Record<string, number> };
+
+function isCapabilityState(v: unknown): v is CapabilityState {
+  if (!v || typeof v !== 'object') return false;
+  const s = v as Partial<CapabilityState>;
+  const isMap = (m: unknown) => !!m && typeof m === 'object' && !Array.isArray(m) && Object.values(m as object).every((x) => typeof x === 'number');
+  return s.version === 1 && typeof s.epochMs === 'number' && isMap(s.consumed) && isMap(s.revoked);
 }
-export function issueCapabilityToken(action: string, approvalId: string, ttlSec = 300): string {
-  const secret = resolveTokenSecret();
-  if (!secret) {
-    throw new Error('Capability token issuance is disabled: set BRAHMA_HMAC_SECRET (>= 32 chars) on the server.');
+
+const capabilityStore = new DurableJsonStore<CapabilityState>({
+  label: 'capability state',
+  file: () => (process.env.BRAHMA_CAPABILITY_FILE || '').trim() || stateFilePath('brahma-capability-state.json'),
+  create: () => ({ version: 1, epochMs: Date.now(), consumed: {}, revoked: {} }),
+  validate: isCapabilityState,
+});
+
+type CapabilityClaims = {
+  v: 2; jti: string; action: string; approvalId: string; aud: string; iat: number; exp: number; ph: string | null; sub: string | null;
+};
+
+function isClaims(v: unknown): v is CapabilityClaims {
+  if (!v || typeof v !== 'object') return false;
+  const c = v as Partial<CapabilityClaims>;
+  return c.v === 2 && typeof c.jti === 'string' && c.jti.length > 0 && typeof c.action === 'string' && typeof c.approvalId === 'string'
+    && c.aud === CAPABILITY_AUDIENCE && typeof c.iat === 'number' && typeof c.exp === 'number'
+    && (c.ph === null || typeof c.ph === 'string') && (c.sub === null || typeof c.sub === 'string');
+}
+
+function pruneState(s: CapabilityState, nowSec: number): void {
+  for (const map of [s.consumed, s.revoked]) {
+    for (const [jti, exp] of Object.entries(map)) if (exp < nowSec - CAPABILITY_GRACE_SEC) delete map[jti];
   }
-  const exp = Math.floor(Date.now() / 1000) + ttlSec;
-  const payload = Buffer.from(JSON.stringify({ action, approvalId, exp, jti: crypto.randomUUID() })).toString('base64url');
-  const sig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
-  return `${payload}.${sig}`;
 }
-export function verifyCapabilityToken(token: string, action: string, opts: { consume?: boolean } = {}): { ok: boolean; reason: string; approvalId?: string } {
+
+function signature(payload: string, secret: string): string {
+  return crypto.createHmac('sha256', secret).update(payload).digest('base64url');
+}
+
+/** Verify signature and structure only. Does not check time, scope or state. */
+function parseSignedToken(token: string): { ok: true; claims: CapabilityClaims } | { ok: false; reason: string } {
   const secret = resolveTokenSecret();
   if (!secret) return { ok: false, reason: 'Capability token verification unavailable: HMAC secret not configured.' };
-  const [payload, sig] = String(token || '').split('.');
-  if (!payload || !sig) return { ok: false, reason: 'Malformed capability token.' };
-  const expected = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
-  if (!safeEqual(sig, expected)) return { ok: false, reason: 'Capability token signature invalid.' };
+  const [payload, sig, extra] = String(token || '').split('.');
+  if (!payload || !sig || extra !== undefined) return { ok: false, reason: 'Malformed capability token.' };
+  if (!safeEqual(sig, signature(payload, secret))) return { ok: false, reason: 'Capability token signature invalid.' };
+  let data: unknown;
   try {
-    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8'));
-    if (data.action !== action) return { ok: false, reason: 'Capability token scope mismatch.' };
-    const now = Math.floor(Date.now() / 1000);
-    if (data.exp < now) return { ok: false, reason: 'Capability token expired.' };
-    pruneTokenMaps(now);
-    const key = typeof data.jti === 'string' && data.jti ? data.jti : `legacy:${crypto.createHash('sha256').update(String(token)).digest('hex')}`;
-    if (revokedJti.has(key)) return { ok: false, reason: 'Capability token revoked by owner.' };
-    if (consumedJti.has(key)) return { ok: false, reason: 'Capability token already used (replay refused).' };
-    if (opts.consume) consumedJti.set(key, typeof data.exp === 'number' ? data.exp : now + 300);
-    return { ok: true, reason: 'Capability token verified.', approvalId: data.approvalId };
-  } catch { return { ok: false, reason: 'Capability token payload unreadable.' }; }
+    data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8'));
+  } catch {
+    return { ok: false, reason: 'Capability token payload unreadable.' };
+  }
+  if (!isClaims(data)) return { ok: false, reason: 'Capability token payload unreadable (unsupported format).' };
+  return { ok: true, claims: data };
 }
-/** Owner revocation: signature must be valid; the jti is then rejected everywhere until exp. */
-export function revokeCapabilityToken(token: string): { ok: boolean; reason: string } {
+
+export interface CapabilityIssueOptions { payloadHash?: string; subject?: string }
+export interface CapabilityVerifyOptions { consume?: boolean; payloadHash?: string; subject?: string }
+export interface CapabilityVerdict { ok: boolean; reason: string; approvalId?: string; jti?: string; exp?: number }
+
+/**
+ * Issue a token. `ttlSec` is capped at MAX_CAPABILITY_TTL_SEC; zero or negative
+ * values produce an already-expired token (used by tests).
+ */
+export function issueCapabilityToken(action: string, approvalId: string, ttlSec = MAX_CAPABILITY_TTL_SEC, opts: CapabilityIssueOptions = {}): string {
   const secret = resolveTokenSecret();
-  if (!secret) return { ok: false, reason: 'Capability token revocation unavailable: HMAC secret not configured.' };
-  const [payload, sig] = String(token || '').split('.');
-  if (!payload || !sig) return { ok: false, reason: 'Malformed capability token.' };
-  const expected = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
-  if (!safeEqual(sig, expected)) return { ok: false, reason: 'Capability token signature invalid.' };
-  try {
-    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8'));
-    const key = typeof data.jti === 'string' && data.jti ? data.jti : `legacy:${crypto.createHash('sha256').update(String(token)).digest('hex')}`;
-    revokedJti.set(key, typeof data.exp === 'number' ? data.exp : Math.floor(Date.now() / 1000) + 300);
-    return { ok: true, reason: 'Capability token revoked.' };
-  } catch { return { ok: false, reason: 'Capability token payload unreadable.' }; }
+  if (!secret) throw new Error('Capability token issuance is disabled: set BRAHMA_HMAC_SECRET (>= 32 chars) on the server.');
+  const state = capabilityStore.read();
+  if (!state.ok) throw new Error(`Capability token issuance refused: ${state.error}`);
+  const nowMs = Date.now();
+  const ttl = Math.min(Math.floor(ttlSec), MAX_CAPABILITY_TTL_SEC);
+  const claims: CapabilityClaims = {
+    v: 2, jti: crypto.randomUUID(), action, approvalId, aud: CAPABILITY_AUDIENCE,
+    iat: nowMs, exp: Math.floor(nowMs / 1000) + ttl, ph: opts.payloadHash ?? null, sub: opts.subject ?? null,
+  };
+  const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  return `${payload}.${signature(payload, secret)}`;
+}
+
+/**
+ * Verify a token for `action`. With `consume: true` the jti is recorded as used
+ * atomically with the check (single-use). Without it the call is a read-only preview.
+ */
+export function verifyCapabilityToken(token: string, action: string, opts: CapabilityVerifyOptions = {}): CapabilityVerdict {
+  const parsed = parseSignedToken(token);
+  if (!parsed.ok) return parsed;
+  const c = parsed.claims;
+  const nowMs = Date.now();
+  if (c.action !== action) return { ok: false, reason: 'Capability token scope mismatch.' };
+  if (c.exp < Math.floor(nowMs / 1000)) return { ok: false, reason: 'Capability token expired.' };
+  if (opts.subject !== undefined && c.sub !== opts.subject) return { ok: false, reason: 'Capability token subject mismatch.' };
+  // Fail closed: a payload-bound token can only be used by a caller that proves the payload hash.
+  const bound = c.ph !== null && c.ph !== undefined;
+  if (bound && opts.payloadHash === undefined) {
+    return { ok: false, reason: 'Capability token is payload-bound; the payload hash must be presented.' };
+  }
+  if (opts.payloadHash !== undefined && c.ph !== opts.payloadHash) {
+    return { ok: false, reason: 'Capability payload mismatch: the action payload differs from the approved payload (refused).' };
+  }
+  const verdict = (): CapabilityVerdict => ({ ok: true, reason: 'Capability token verified.', approvalId: c.approvalId, jti: c.jti, exp: c.exp });
+  if (opts.consume) {
+    const r = capabilityStore.mutate((s) => {
+      if (c.iat < s.epochMs) return { ok: false, reason: 'Capability token predates the current state epoch (refused).' } as CapabilityVerdict;
+      pruneState(s, Math.floor(nowMs / 1000));
+      if (s.revoked[c.jti] !== undefined) return { ok: false, reason: 'Capability token revoked by owner.' } as CapabilityVerdict;
+      if (s.consumed[c.jti] !== undefined) return { ok: false, reason: 'Capability token already used (replay refused).' } as CapabilityVerdict;
+      s.consumed[c.jti] = c.exp;
+      return verdict();
+    });
+    if (!r.ok) return { ok: false, reason: `Capability state unavailable: ${r.error}` };
+    return r.result;
+  }
+  const r = capabilityStore.read();
+  if (!r.ok) return { ok: false, reason: `Capability state unavailable: ${r.error}` };
+  if (c.iat < r.value.epochMs) return { ok: false, reason: 'Capability token predates the current state epoch (refused).' };
+  if (r.value.revoked[c.jti] !== undefined) return { ok: false, reason: 'Capability token revoked by owner.' };
+  if (r.value.consumed[c.jti] !== undefined) return { ok: false, reason: 'Capability token already used (replay refused).' };
+  return verdict();
+}
+
+/** Owner revocation. Valid signature required; the jti is refused everywhere until expiry, across restarts. */
+export function revokeCapabilityToken(token: string): { ok: boolean; reason: string } {
+  const parsed = parseSignedToken(token);
+  if (!parsed.ok) return { ok: false, reason: parsed.reason };
+  const { jti, exp } = parsed.claims;
+  const r = capabilityStore.mutate((s) => { s.revoked[jti] = exp; return true; });
+  if (!r.ok) return { ok: false, reason: `Capability state unavailable: ${r.error}` };
+  return { ok: true, reason: 'Capability token revoked; refused until expiry and across restarts.' };
 }
 
 /**
