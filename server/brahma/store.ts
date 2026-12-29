@@ -10,7 +10,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-export const DATA_DIR = process.env.ALO_DATA_DIR || path.join(process.cwd(), 'data');
+import { atomicWriteFileSync, dataDir, ensureDataDir, quarantineCorruptFile, restrictFilePermissions } from './paths.ts';
+
+export const DATA_DIR = dataDir();
 const FILE = path.join(DATA_DIR, 'brahma-store.json');
 export const STORE_VERSION = 2;
 
@@ -83,13 +85,25 @@ function empty(): BrahmaStore {
 }
 
 let data: BrahmaStore = empty();
+/** Set when the on-disk store could not be parsed. The corrupt bytes are
+ *  quarantined (never overwritten) and this is surfaced via storeStats(). */
+let loadError: string | null = null;
+let quarantinedTo: string | null = null;
+let lastSaveError: string | null = null;
 try {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+  ensureDataDir(DATA_DIR);
   if (fs.existsSync(FILE)) {
+    restrictFilePermissions(FILE);
     const parsed = JSON.parse(fs.readFileSync(FILE, 'utf-8'));
     data = migrate(parsed);
   }
-} catch { data = empty(); }
+} catch (e) {
+  loadError = e instanceof Error ? e.message : String(e);
+  const q = quarantineCorruptFile(FILE);
+  quarantinedTo = q.quarantinedTo ?? null;
+  console.error(`[BRAHMA] brahma-store.json is unreadable (${loadError}). ${q.ok ? `Preserved as ${q.quarantinedTo}; starting empty.` : `Quarantine failed (${q.error}); starting empty and NOT overwriting the file until restored.`}`);
+  data = empty();
+}
 
 /** v1 (Phase-1-only files) -> v2 unified store. Idempotent, non-destructive. */
 export function migrate(raw: unknown): BrahmaStore {
@@ -121,19 +135,30 @@ export function migrate(raw: unknown): BrahmaStore {
 }
 
 let dirty = false;
-export function saveStore(): void {
+/** Atomic save (temp + fsync + rename). Failures are recorded and logged,
+ *  never silently dropped; returns false so callers can react. */
+export function saveStore(): boolean {
+  // Never overwrite an unreadable store that could not be quarantined.
+  if (loadError && !quarantinedTo && fs.existsSync(FILE)) {
+    lastSaveError = 'Refusing to overwrite unreadable brahma-store.json (quarantine failed).';
+    console.error(`[BRAHMA] ${lastSaveError}`);
+    return false;
+  }
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    const tmp = `${FILE}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf-8');
-    fs.renameSync(tmp, FILE);
+    atomicWriteFileSync(FILE, JSON.stringify(data, null, 2));
     dirty = false;
-  } catch { /* ephemeral fallback: memory-only */ }
+    lastSaveError = null;
+    return true;
+  } catch (e) {
+    lastSaveError = e instanceof Error ? e.message : String(e);
+    console.error(`[BRAHMA] Store persist FAILED (${FILE}): ${lastSaveError}`);
+    return false;
+  }
 }
 export function getStore(): BrahmaStore { return data; }
 export function touch(): void { dirty = true; saveStore(); }
 export function storeStats() {
-  return { version: data.version, file: FILE, dirty, conversations: data.conversations.length, agentTasks: data.agentTasks.length, devices: data.devices.length, customerSessions: data.customerSessions.length, backups: data.backups.length, providerUsage: data.providerUsage.length };
+  return { version: data.version, file: FILE, dirty, loadError, quarantinedTo, lastSaveError, conversations: data.conversations.length, agentTasks: data.agentTasks.length, devices: data.devices.length, customerSessions: data.customerSessions.length, backups: data.backups.length, providerUsage: data.providerUsage.length };
 }
 export const newId = (prefix: string) => `${prefix}-${crypto.randomBytes(4).toString('hex')}`;
 export const sha256 = (s: string) => crypto.createHash('sha256').update(s).digest('hex');

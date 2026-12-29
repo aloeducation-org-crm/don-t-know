@@ -49,7 +49,16 @@ import {
   runSelfHeal,
   saveMemory,
 } from './services/ZaraCapabilitiesClient.ts';
-import { brahmaStatus as brahmaStatusForVoice } from './services/BrahmaClient.ts';
+import {
+  brahmaStatus as brahmaStatusForVoice,
+  evaluateSecurityPolicy,
+  fetchSecurityOverview,
+  fetchServerInventory,
+  fetchSystemMode,
+  updateSystemMode,
+  validateHardwareSafety,
+  verifyAuditIntegrity,
+} from './services/BrahmaClient.ts';
 import { TelemetryService } from './services/TelemetryService.ts';
 import { VoiceAgent, isBanglaText } from './services/VoiceAgent.ts';
 import { SpatialConsole } from './ui/SpatialConsole.ts';

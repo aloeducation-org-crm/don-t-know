@@ -20,6 +20,7 @@ import {
   verifyAuditIntegrity,
   verifyOwnerAuth,
 } from '../services/BrahmaClient.ts';
+import { ownerHeaders } from '../services/ownerAuth.ts';
 
 let ownerSessionToken = ''; // Held strictly in JS memory, never localStorage!
 
@@ -311,9 +312,24 @@ export function renderBrahmaDashboard(
         const span = document.createElement('span');
         span.textContent = `${d.filename} (${d.sizeBytes}B)`;
         const a = document.createElement('a');
-        a.href = `/api/documents/${encodeURIComponent(d.filename)}`;
+        // Owner-gated download: fetch with the owner header, then save the blob.
+        a.href = '#';
         a.className = 'bh-btn';
         a.textContent = 'Download';
+        a.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          void fetch(`/api/brahma/documents/download/${encodeURIComponent(d.filename)}`, { headers: ownerHeaders() })
+            .then(async (r) => {
+              if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
+              const url = URL.createObjectURL(await r.blob());
+              const link = document.createElement('a');
+              link.href = url;
+              link.download = d.filename;
+              link.click();
+              URL.revokeObjectURL(url);
+            })
+            .catch((err: unknown) => onToast(err instanceof Error ? err.message : 'Download failed'));
+        });
         item.append(span, a);
         list.appendChild(item);
       }
@@ -464,11 +480,11 @@ export function renderBrahmaDashboard(
 
   // 11. Honest 31-Module Acceptance Status Matrix
   {
-    const c = card('31-Module Acceptance Status', 'Truthful PASS / PARTIAL / BLOCKED');
+    const c = card('Module Catalog Status', 'Server-reported status per module');
     const out = pre();
     void fetchModuleCatalog().then((cat) => {
       out.textContent =
-        `PASS: ${cat.counts.PASS} · PARTIAL: ${cat.counts.PARTIAL} · BLOCKED: ${cat.counts.BLOCKED}\n\n` +
+        `${Object.entries(cat.counts).map(([k, v]) => `${k}: ${v}`).join(' · ')}\n\n` +
         cat.modules.map((m) => `${String(m.id).padStart(2, '0')}. [${m.status}] ${m.name} — ${m.note}`).join('\n');
     });
     c.appendChild(out);

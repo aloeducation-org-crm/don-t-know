@@ -1,4 +1,5 @@
 import type { VoiceLang } from './VoiceAgent.ts';
+import { ownerHeaders } from './ownerAuth.ts';
 
 export interface MemoryItem {
   id: string;
@@ -67,7 +68,7 @@ export async function inspectWebsite(url: string, summarize = true): Promise<Web
   try {
     const res = await fetch('/api/web/inspect', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: ownerHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ url, summarize }),
     });
     return (await res.json()) as WebInspectResult;
@@ -79,7 +80,7 @@ export async function inspectWebsite(url: string, summarize = true): Promise<Web
 export async function forgeSkill(goal: string, language: 'python' | 'bash' | 'typescript' = 'python') {
   const res = await fetch('/api/skills/forge', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: ownerHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ goal, language }),
   });
   return res.json() as Promise<{ ok: boolean; skill?: ForgedSkillItem; error?: string }>;
@@ -87,7 +88,7 @@ export async function forgeSkill(goal: string, language: 'python' | 'bash' | 'ty
 
 export async function fetchForgedSkills(): Promise<ForgedSkillItem[]> {
   try {
-    const res = await fetch('/api/skills/forge');
+    const res = await fetch('/api/skills/forge', { headers: ownerHeaders() });
     const data = await res.json();
     return Array.isArray(data.skills) ? data.skills : [];
   } catch {
@@ -96,14 +97,14 @@ export async function fetchForgedSkills(): Promise<ForgedSkillItem[]> {
 }
 
 export async function promoteForgedSkill(id: string) {
-  const res = await fetch(`/api/skills/forge/${encodeURIComponent(id)}/promote`, { method: 'POST' });
+  const res = await fetch(`/api/skills/forge/${encodeURIComponent(id)}/promote`, { method: 'POST', headers: ownerHeaders() });
   return res.json() as Promise<{ ok: boolean; error?: string }>;
 }
 
 export async function runSelfHeal(issue?: string) {
   const res = await fetch('/api/selfheal/diagnose', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: ownerHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ issue: issue ?? '' }),
   });
   return res.json() as Promise<{
@@ -116,7 +117,7 @@ export async function runSelfHeal(issue?: string) {
 export async function queueAndroidCommand(command: string) {
   const res = await fetch('/api/android/command', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: ownerHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ command }),
   });
   return res.json() as Promise<{ ok: boolean; item?: AndroidCommandItem; note?: string; error?: string }>;
@@ -124,7 +125,7 @@ export async function queueAndroidCommand(command: string) {
 
 export async function fetchAndroidEvents(): Promise<AndroidCommandItem[]> {
   try {
-    const res = await fetch('/api/android/events');
+    const res = await fetch('/api/android/events', { headers: ownerHeaders() });
     const data = await res.json();
     return Array.isArray(data.queue) ? data.queue : [];
   } catch {
@@ -135,7 +136,7 @@ export async function fetchAndroidEvents(): Promise<AndroidCommandItem[]> {
 export async function dispatchAllProjects(instruction: string) {
   const res = await fetch('/api/mcp/batch', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: ownerHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ instruction }),
   });
   return res.json() as Promise<{
@@ -150,7 +151,7 @@ export async function dispatchAllProjects(instruction: string) {
 export async function generateAutomationPlan(goal: string) {
   const res = await fetch('/api/automation/plan', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: ownerHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ goal }),
   });
   return res.json() as Promise<{ ok: boolean; plan?: string; error?: string }>;
@@ -158,7 +159,7 @@ export async function generateAutomationPlan(goal: string) {
 
 export async function fetchMemories(): Promise<MemoryItem[]> {
   try {
-    const res = await fetch('/api/memory');
+    const res = await fetch('/api/memory', { headers: ownerHeaders() });
     const data = await res.json();
     return Array.isArray(data.memories) ? data.memories : [];
   } catch {
@@ -169,19 +170,19 @@ export async function fetchMemories(): Promise<MemoryItem[]> {
 export async function saveMemory(value: string, category: MemoryItem['category'] = 'note', key?: string) {
   const res = await fetch('/api/memory', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: ownerHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ value, category, key }),
   });
   return res.json() as Promise<{ ok: boolean; item?: MemoryItem; error?: string }>;
 }
 
 export async function deleteMemory(id: string): Promise<void> {
-  await fetch(`/api/memory/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  await fetch(`/api/memory/${encodeURIComponent(id)}`, { method: 'DELETE', headers: ownerHeaders() });
 }
 
 export async function fetchTasks(): Promise<TaskItem[]> {
   try {
-    const res = await fetch('/api/tasks');
+    const res = await fetch('/api/tasks', { headers: ownerHeaders() });
     const data = await res.json();
     return Array.isArray(data.tasks) ? data.tasks : [];
   } catch {
@@ -192,7 +193,7 @@ export async function fetchTasks(): Promise<TaskItem[]> {
 export async function addTask(title: string, priority: TaskItem['priority'] = 'normal', projectId?: string) {
   const res = await fetch('/api/tasks', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: ownerHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ title, priority, projectId }),
   });
   return res.json() as Promise<{ ok: boolean; task?: TaskItem; error?: string }>;
@@ -201,20 +202,20 @@ export async function addTask(title: string, priority: TaskItem['priority'] = 'n
 export async function updateTaskStatus(id: string, status: TaskItem['status']) {
   const res = await fetch(`/api/tasks/${encodeURIComponent(id)}`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: ownerHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ status }),
   });
   return res.json();
 }
 
 export async function deleteTask(id: string): Promise<void> {
-  await fetch(`/api/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  await fetch(`/api/tasks/${encodeURIComponent(id)}`, { method: 'DELETE', headers: ownerHeaders() });
 }
 
 export async function buildHardwareWorkflow(board: string, sensor: string, goal: string) {
   const res = await fetch('/api/hardware/workflow', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: ownerHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ board, sensor, goal }),
   });
   return res.json() as Promise<{
@@ -228,7 +229,7 @@ export async function buildHardwareWorkflow(board: string, sensor: string, goal:
 
 export async function fetchModels(): Promise<{ activeModel: string; models: ModelStatusEntry[] }> {
   try {
-    const res = await fetch('/api/models');
+    const res = await fetch('/api/models', { headers: ownerHeaders() });
     const data = await res.json();
     return { activeModel: data.activeModel || 'gemini-helium', models: Array.isArray(data.models) ? data.models : [] };
   } catch {
@@ -239,7 +240,7 @@ export async function fetchModels(): Promise<{ activeModel: string; models: Mode
 export async function selectActiveModel(model: string) {
   await fetch('/api/models/select', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: ownerHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ model }),
   });
 }
@@ -254,7 +255,7 @@ export async function analyzeMediaOrFile(params: {
 }) {
   const res = await fetch('/api/vision/analyze', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: ownerHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
   return res.json() as Promise<{ ok: boolean; answer?: string; spokenSummary?: string; fileName?: string; error?: string }>;

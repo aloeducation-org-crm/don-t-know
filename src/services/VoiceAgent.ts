@@ -1,3 +1,4 @@
+import { ownerHeaders } from './ownerAuth.ts';
 export type VoiceStatus = 'idle' | 'listening' | 'executing' | 'speaking' | 'unsupported';
 export type VoiceLang = 'bn-BD' | 'en-US';
 
@@ -504,7 +505,7 @@ export class VoiceAgent {
     const abortTimer = window.setTimeout(() => controller.abort(), 4500);
     fetch('/api/tts', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: ownerHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         text: spoken,
         lang: wantBangla ? 'bn-BD' : 'en-US',

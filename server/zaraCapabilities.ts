@@ -5,6 +5,8 @@ import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
+import { requirePrivileged } from './brahma/securityGateway.ts';
+import { migrateLegacyFile, readJsonFile, atomicWriteFileSync, restrictFilePermissions, stateFilePath } from './brahma/paths.ts';
 
 // ---------- Persistent State (Memory, Tasks, Forged Skills, Android Queue, Self-Heal) ----------
 
@@ -78,7 +80,14 @@ export interface ZaraState {
   modelPreference: string;
 }
 
-const STATE_FILE = '/tmp/alo-zara-state.json';
+const LEGACY_STATE_FILE = '/tmp/alo-zara-state.json';
+const STATE_FILE = process.env.ALO_ZARA_STATE_FILE?.trim() || stateFilePath('zara-state.json');
+if (!process.env.ALO_ZARA_STATE_FILE?.trim() && !fs.existsSync(STATE_FILE) && fs.existsSync(LEGACY_STATE_FILE)) {
+  const m = migrateLegacyFile(LEGACY_STATE_FILE, STATE_FILE);
+  if (m.migrated) console.log(`[ALO AI Server] Migrated legacy Zara state ${LEGACY_STATE_FILE} -> data dir (${m.bytes} bytes).`);
+  else if (m.reason && m.reason !== 'no legacy file') console.error(`[ALO AI Server] Zara state migration failed: ${m.reason}`);
+}
+restrictFilePermissions(STATE_FILE);
 
 function defaultState(): ZaraState {
   return {
@@ -101,9 +110,16 @@ function defaultState(): ZaraState {
 }
 
 let state: ZaraState = (() => {
-  try {
-    if (fs.existsSync(STATE_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(STATE_FILE, 'utf-8')) as Partial<ZaraState>;
+  if (fs.existsSync(STATE_FILE)) {
+    const read = readJsonFile<Partial<ZaraState>>(STATE_FILE);
+    if (!read.ok) {
+      // Corrupt state is reported explicitly and the file is left untouched
+      // so the owner can recover it; the process continues with defaults.
+      console.error(`[ALO AI Server] Zara state unreadable: ${read.error}. Starting with defaults; file preserved.`);
+      return defaultState();
+    }
+    const parsed = read.value;
+    {
       return {
         ...defaultState(),
         ...parsed,
@@ -115,17 +131,18 @@ let state: ZaraState = (() => {
         healLog: Array.isArray(parsed.healLog) ? parsed.healLog : [],
       };
     }
-  } catch {
-    // Ephemeral fallback
   }
   return defaultState();
 })();
 
-function saveState(): void {
+/** Atomic persist. Failures are logged explicitly (never silently dropped). */
+function saveState(): boolean {
   try {
-    fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), 'utf-8');
-  } catch {
-    // Ignore write error on read-only FS
+    atomicWriteFileSync(STATE_FILE, JSON.stringify(state, null, 2));
+    return true;
+  } catch (e) {
+    console.error(`[ALO AI Server] Zara state persist failed (${STATE_FILE}): ${e instanceof Error ? e.message : String(e)}`);
+    return false;
   }
 }
 
@@ -308,9 +325,23 @@ export interface CapabilitiesRouterDeps {
   };
 }
 
+/** Paths owned by this router (see route list below). Keep in sync when adding routes. */
+const ZARA_ROUTE_PATTERN = /^\/(capabilities\/summary|tasks(\/[^/]+)?|memory(\/[^/]+)?|skills\/forge(\/[^/]+)?(\/promote)?|selfheal\/(diagnose|status)|models(\/select)?|hardware\/(pinouts|workflow)|web\/inspect|vision\/analyze|mcp\/batch|android\/(telemetry|command|events)|automation\/plan)\/?$/;
+
 export function createZaraCapabilitiesRouter(deps: CapabilitiesRouterDeps): Router {
   const router = Router();
   router.use(express.json({ limit: '6mb' })); // allow base64 screen capture / files
+
+  // Centralized default-deny gate (fail-closed). Every route on this router
+  // is owner/operator-only except the static hardware reference catalogue.
+  // Anonymous callers are refused and the denial is audit-logged.
+  // Scoped to this router's own paths: it is mounted on the shared `/api`
+  // prefix, so an unscoped gate would also intercept other routers' routes.
+  router.use((req: Request, res: Response, next: () => void) => {
+    if (!ZARA_ROUTE_PATTERN.test(req.path)) { next(); return; }
+    if (req.method === 'GET' && req.path === '/hardware/pinouts') { next(); return; }
+    requirePrivileged(req, res, next);
+  });
 
   // ---- Summary Endpoint for Command Hub ----
   router.get('/capabilities/summary', (_req: Request, res: Response) => {

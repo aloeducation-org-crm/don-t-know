@@ -5,15 +5,29 @@ export interface BrahmaApproval { id: string; action: string; level: string; rat
 export interface BrahmaSkill { id: string; manifest: { name: string; version: number; language: string; hash: string; sbom: string[] }; status: string; safetyPassed: boolean; safetyFindings: string[] }
 export interface BrahmaMemory { id: string; type: string; key: string; value: string; source: string; verified?: boolean }
 
-function token(): string { try { return localStorage.getItem('brahma-owner-token') || ''; } catch { return ''; } }
+import { getOwnerToken } from './ownerAuth.ts';
+function token(): string { return getOwnerToken(); }
 function headers(json = false): HeadersInit {
   const h: Record<string, string> = {};
   if (json) h['Content-Type'] = 'application/json';
   const t = token(); if (t) h['x-brahma-token'] = t;
   return h;
 }
+/**
+ * Owner credential is attached centrally to every owner-gated BRAHMA route, so no
+ * wrapper can forget it (the server re-checks it on every request). The public
+ * customer chat endpoint never carries owner credentials.
+ */
+function withOwnerToken(url: string, init?: RequestInit): RequestInit | undefined {
+  if (!url.startsWith('/api/brahma/') || url.startsWith('/api/brahma/customer/chat')) return init;
+  const t = token();
+  if (!t) return init;
+  const h = new Headers(init?.headers);
+  if (!h.has('x-brahma-token')) h.set('x-brahma-token', t);
+  return { ...init, headers: h };
+}
 async function j<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+  const res = await fetch(url, withOwnerToken(url, init));
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
   return data as T;
@@ -118,3 +132,218 @@ export const brahmaRagIngest = (title: string, text: string, source = 'dashboard
 export const brahmaRagJobs = () => j<{ ok: boolean; jobs?: Array<{ id: string; kind: string; title: string; status: string; attempts: number; progress: number; error?: string }>; error?: string }>(`/api/brahma/rag/jobs`, { headers: headers() });
 export const brahmaRagRetry = (id: string) => j<{ ok: boolean; error?: string; job?: { id: string; status: string } }>(`/api/brahma/rag/jobs/${id}/retry`, { method: 'POST', headers: headers(true), body: '{}' });
 export const brahmaRagEvaluate = (cases: Array<{ query: string; expectedDocIds?: string[]; expectedAny?: boolean }>) => j<{ ok: boolean; precisionAtK?: number; recallAtK?: number; hitRate?: number; avgLatencyMs?: number; evaluated?: number; error?: string }>(`/api/brahma/rag/evaluate`, { method: 'POST', headers: headers(true), body: JSON.stringify({ cases }) });
+
+// ===== Dashboard compatibility layer =====
+// The legacy BRAHMA dashboard and voice-command handlers call these names. Each
+// adapter maps onto a live /api/brahma route and returns the honest server result
+// (or the honest error). Nothing here fabricates telemetry, approvals or results.
+// Authorization is enforced by the server; the `role` argument is informational only.
+
+export interface SecurityOverview {
+  summary: { auth: { mode: string }; auditChainValid: boolean; auditEntries: number; injectionEvents: number; pendingApprovals: number };
+  approvals: Array<{ id: string; status: string; action: string; target: string; reason: string }>;
+}
+export interface PolicyDecision { allowed: boolean; requiresApproval: boolean; decision: string; reason: string }
+export interface ServerInventory { servers: Array<{ id: string; name: string; status: string; cpuCores?: number; ramUsedPct?: number; ramTotalGb?: number; reportedSpec?: string }>; autoFailoverEnabled: boolean }
+export interface SystemMode { ok: boolean; mode: string; runtime: { platform: string; cpuCount: number | null; memoryUsedPct: number | null; uptimeSec: number | null } }
+
+
+/** Map a server call onto the `{ ok, error }` contract: refusals (HTTP errors) become a result, never a throw. */
+async function outcome(run: () => Promise<{ ok?: boolean; error?: string }>): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const r = await run();
+    return { ok: r.ok === true, error: r.error };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+export async function claimOwnerAuth(_credential: string): Promise<{ ok: boolean; error?: string }> {
+  return { ok: false, error: 'First-run claim is not available on this server. Owner access is configured with BRAHMA_OWNER_TOKEN.' };
+}
+
+export async function verifyOwnerAuth(credential: string): Promise<{ ok: boolean; token?: string; error?: string }> {
+  const res = await fetch('/api/brahma/status', { headers: { 'x-brahma-token': credential } });
+  const data = (await res.json().catch(() => ({}))) as BrahmaStatus;
+  if (data.identity?.role === 'owner') {
+    setBrahmaToken(credential);
+    return { ok: true, token: credential };
+  }
+  return { ok: false, error: data.identity?.role ? `Authenticated as ${data.identity.role}; owner required.` : 'Authentication failed.' };
+}
+
+export async function fetchSecurityOverview(): Promise<SecurityOverview | null> {
+  try {
+    const [sa, ap, au] = await Promise.all([
+      j<{ authMode?: string; auditChainOk?: boolean; auditEvents?: number; pendingApprovals?: number }>('/api/brahma/security-audit', { headers: headers() }),
+      brahmaApprovals(),
+      brahmaAudit(),
+    ]);
+    // injectionEvents counts guard hits in the most recent audit window (30 events).
+    const injectionEvents = au.events.filter((e) => /injection|prompt_guard/i.test(`${e.action} ${e.detail}`)).length;
+    return {
+      summary: {
+        auth: { mode: sa.authMode ?? 'unknown' },
+        auditChainValid: sa.auditChainOk === true,
+        auditEntries: sa.auditEvents ?? 0,
+        injectionEvents,
+        pendingApprovals: sa.pendingApprovals ?? ap.approvals.filter((a) => a.status === 'pending').length,
+      },
+      approvals: ap.approvals.map((a) => ({ id: a.id, status: a.status, action: a.action, target: a.level, reason: a.rationale })),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchServerInventory(): Promise<ServerInventory> {
+  const servers: ServerInventory['servers'] = [];
+  try {
+    const t = await brahmaTelemetry();
+    const num = (k: string) => { const v = t.telemetry[k]?.value; return typeof v === 'number' ? v : undefined; };
+    servers.push({
+      id: 'runtime-host',
+      name: String(t.telemetry.hostname?.value ?? 'Active host'),
+      status: 'online',
+      cpuCores: num('cpuCount'),
+      ramUsedPct: num('ramUsedPct'),
+      ramTotalGb: num('ramTotalMb') !== undefined ? Math.round((num('ramTotalMb') as number) / 1024) : undefined,
+    });
+  } catch {
+    servers.push({ id: 'runtime-host', name: 'Active host', status: 'unreachable' });
+  }
+  try {
+    const d = await brahmaDevices();
+    for (const dev of d.devices) servers.push({ id: dev.id, name: dev.name, status: dev.status, reportedSpec: dev.platform });
+  } catch { /* device registry unavailable: host row is still reported */ }
+  // Automatic failover is not implemented anywhere in the server; it is never enabled.
+  return { servers, autoFailoverEnabled: false };
+}
+
+export async function fetchSystemMode(): Promise<SystemMode> {
+  const [h, t] = await Promise.all([brahmaHealth(), brahmaTelemetry().catch(() => null)]);
+  const num = (k: string) => { const v = t?.telemetry[k]?.value; return typeof v === 'number' ? v : null; };
+  return {
+    ok: true,
+    mode: h.mode,
+    runtime: { platform: 'server', cpuCount: num('cpuCount'), memoryUsedPct: h.memUsedPct ?? null, uptimeSec: num('uptimeSec') },
+  };
+}
+
+export async function updateSystemMode(mode: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const r = await brahmaSetMode(mode) as { ok?: boolean; error?: string };
+    return { ok: r.ok === true, error: r.error };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** Policy check through the server's Command Matrix. Dry-run only: nothing executes here. */
+export async function evaluateSecurityPolicy(params: { action: string; role?: string; target?: string; promptText?: string }): Promise<PolicyDecision> {
+  if (params.promptText) {
+    const scan = await brahmaScan(params.promptText);
+    if (scan.blocked) return { allowed: false, requiresApproval: false, decision: 'blocked_injection', reason: `Prompt injection guard: ${scan.findings.join('; ')}` };
+  }
+  const action = params.target ? `${params.action} ${params.target}` : params.action;
+  const pre = await brahmaExecute(action, true) as { preview?: { rule?: { id?: string; label?: string; level?: string; rationale?: string } } };
+  const rule = pre.preview?.rule;
+  const level = rule?.level ?? 'approval';
+  if (level === 'deny') return { allowed: false, requiresApproval: false, decision: 'denied', reason: `Denied by policy (${rule?.id ?? 'matrix'}): ${rule?.rationale ?? ''}` };
+  if (level !== 'auto') {
+    const q = await j<{ ok?: boolean; approval?: { id: string }; error?: string }>('/api/brahma/approvals', { method: 'POST', headers: headers(true), body: JSON.stringify({ action, rationale: rule?.rationale }) });
+    return {
+      allowed: false,
+      requiresApproval: true,
+      decision: 'approval_required',
+      reason: q.approval ? `Owner approval required (${q.approval.id}). Queued in Approvals; not executed.` : (q.error ?? 'Owner approval required; not executed.'),
+    };
+  }
+  return { allowed: true, requiresApproval: false, decision: 'auto', reason: `Allowed by ${rule?.id ?? 'matrix'} (auto).` };
+}
+
+export async function verifyAuditIntegrity(): Promise<{ valid: boolean; checked: number; reason?: string }> {
+  const r = await j<{ chain: { ok: boolean; count: number; reason?: string } }>('/api/brahma/audit/verify', { headers: headers() });
+  return { valid: r.chain.ok === true, checked: r.chain.count ?? 0, reason: r.chain.reason };
+}
+
+export async function validateHardwareSafety(params: { boardId: string; sensorId: string; hasVoltageDivider: boolean }): Promise<{ classification: string; safe: boolean; warnings: string[]; pinConflicts: string[]; svg?: string }> {
+  const r = await brahmaHardwareCheck(params.boardId, params.sensorId, params.hasVoltageDivider);
+  return {
+    classification: r.check.level,
+    safe: r.check.level !== 'danger',
+    warnings: r.check.issues ?? [],
+    pinConflicts: r.pinConflicts ?? [],
+  };
+}
+
+export async function runAgentAction(agentId: string, action: string, title: string): Promise<{ ok: boolean; error?: string }> {
+  return outcome(() => brahmaRunAgentTask(agentId, `${action}: ${title}`));
+}
+
+export async function fetchAgentsAndTraces(): Promise<{ agents: Array<{ id: string; name: string }>; traces: Array<{ status: string; agentId: string; totalMs: number; command: string }> }> {
+  const [cat, ex] = await Promise.all([brahmaCatalog(), brahmaExecutions()]);
+  return {
+    agents: cat.agents.map((a) => ({ id: a.id, name: a.name })),
+    traces: ex.executions.map((e) => ({ status: e.status, agentId: 'orchestrator', totalMs: e.durationMs, command: e.command })),
+  };
+}
+
+export async function fetchApiHub(): Promise<{ categories: Array<{ category: string; status: string }> }> {
+  const p = await brahmaProviders();
+  return { categories: p.providers.map((x) => ({ category: x.id, status: x.configured ? 'configured' : 'not-configured' })) };
+}
+
+export async function testApiHubConnection(kind: 'ai' | 'github'): Promise<{ ok: boolean; detail: string }> {
+  if (kind === 'github') {
+    const r = await brahmaGithubStatus() as { ok?: boolean; detail?: string; error?: string; configured?: boolean };
+    return { ok: r.ok === true, detail: r.detail ?? r.error ?? (r.configured ? 'GitHub configured.' : 'GitHub not configured.') };
+  }
+  const p = await brahmaProviders();
+  const target = p.providers.find((x) => x.configured);
+  if (!target) return { ok: false, detail: 'No AI provider is configured on the server (see Settings > Secrets).' };
+  const r = await brahmaTestProvider(target.id);
+  return { ok: r.ok === true, detail: r.detail || r.error || (r.ok ? 'Provider reachable.' : 'Provider test failed.') };
+}
+
+export async function fetchModuleCatalog(): Promise<{ counts: Record<string, number>; modules: Array<{ id: number; name: string; status: string; note: string }> }> {
+  const cat = await brahmaCatalog();
+  const counts: Record<string, number> = {};
+  for (const m of cat.modules) counts[m.status] = (counts[m.status] ?? 0) + 1;
+  return { counts, modules: cat.modules.map((m) => ({ id: m.n, name: m.name, status: m.status, note: m.note })) };
+}
+
+export async function sendCustomerChatTest(message: string): Promise<{ allowed: boolean; reply: string; blockedReason?: string }> {
+  const r = await j<{ ok?: boolean; refused?: boolean; reason?: string; answer?: string; error?: string }>('/api/brahma/customer/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message }) });
+  if (r.ok === false) return { allowed: false, reply: r.error ?? 'Customer chat unavailable.', blockedReason: r.error };
+  return { allowed: !r.refused, reply: r.answer ?? '', blockedReason: r.refused ? r.reason : undefined };
+}
+
+export async function fetchDocuments(): Promise<{ documents: Array<{ filename: string; sizeBytes: number }> }> {
+  const d = await brahmaDocuments();
+  return { documents: d.documents.map((x) => ({ filename: x.file, sizeBytes: x.bytes })) };
+}
+
+export async function generateDocument(title: string, format: string, body: string): Promise<{ ok: boolean; document?: { filename: string }; error?: string }> {
+  const r = await brahmaGenerateDoc({ format, title, body, paragraphs: body ? [body] : [] });
+  return { ok: r.ok === true, document: r.file ? { filename: r.file } : undefined, error: r.error };
+}
+
+/** Owner decision on an approval. Uses the explicit token when given (dashboard session), else the stored owner token. */
+export async function resolveApprovalRequest(id: string, decision: 'approved' | 'rejected', token?: string): Promise<{ ok: boolean; error?: string }> {
+  const h: Record<string, string> = { 'Content-Type': 'application/json' };
+  const t = token || getBrahmaToken();
+  if (t) h['x-brahma-token'] = t;
+  const res = await fetch(`/api/brahma/approvals/${encodeURIComponent(id)}/decide`, { method: 'POST', headers: h, body: JSON.stringify({ approve: decision === 'approved' }) });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; capabilityToken?: string };
+  return { ok: res.ok && data.ok === true, error: data.error };
+}
+
+export async function fetchBrahmaMemories(): Promise<{ memories: Array<{ id: string; tier: string; value: string }> }> {
+  const r = await brahmaMemories();
+  return { memories: r.memories.map((m) => ({ id: m.id, tier: m.type, value: m.value })) };
+}
+
+export async function createBrahmaMemory(tier: string, value: string): Promise<{ ok: boolean; error?: string }> {
+  return outcome(() => brahmaAddMemory(value, tier) as Promise<{ ok?: boolean; error?: string }>);
+}

@@ -1,4 +1,5 @@
 import type { VoiceLang } from './VoiceAgent.ts';
+import { ownerHeaders } from './ownerAuth.ts';
 
 export interface GroundedSource {
   title: string;
@@ -56,7 +57,7 @@ export async function checkServerHealth(): Promise<{
   mcpNamespaces: number;
 } | null> {
   try {
-    const res = await fetch('/api/server/health');
+    const res = await fetch('/api/server/health', { headers: ownerHeaders() });
     if (!res.ok) return null;
     return await res.json();
   } catch {
@@ -72,7 +73,7 @@ export async function askLiveAssistant(params: {
   try {
     const res = await fetch('/api/assistant', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: ownerHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         prompt: params.prompt,
         lang: params.lang,
@@ -118,7 +119,7 @@ export async function askLiveAssistant(params: {
 
 export async function fetchMcpProjects(): Promise<LiveMcpProject[] | null> {
   try {
-    const res = await fetch('/api/mcp/projects');
+    const res = await fetch('/api/mcp/projects', { headers: ownerHeaders() });
     if (!res.ok) return null;
     const data = (await res.json()) as { projects?: LiveMcpProject[] };
     return Array.isArray(data.projects) ? data.projects : null;
@@ -135,7 +136,7 @@ export async function createMcpProject(payload: {
   try {
     const res = await fetch('/api/mcp/projects', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: ownerHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload),
     });
     const data = (await res.json()) as { project?: LiveMcpProject; error?: string };
@@ -163,7 +164,7 @@ export async function invokeMcpNamespace(
   try {
     const res = await fetch(`/api/mcp/${encodeURIComponent(projectId)}/invoke`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: ownerHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ tool, instruction }),
     });
     const data = await res.json();

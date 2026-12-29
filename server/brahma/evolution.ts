@@ -48,7 +48,8 @@ import { audit, auditStats, verifyChain } from './audit.ts';
 import { authorize, classifyCommand } from './policy.ts';
 import { createApproval, listApprovals } from './approvals.ts';
 import { scanPromptInjection, verifyCapabilityToken, redactSecrets } from './securityGateway.ts';
-import { addMemory, listMemories, looksLikeSecret } from './memoryEngine.ts';
+import { addMemory, listMemories } from './memoryEngine.ts';
+import { looksLikeCredential } from './securityGateway.ts';
 import { stageSkill, listSkills, scanSkill } from './skillCrucible.ts';
 import { runSkillTest } from './sandboxRunner.ts';
 import { getStore, touch, newId, sha256, storeStats } from './store.ts';
@@ -118,7 +119,7 @@ function slug(s: string): string {
 export function recordLesson(task: string, outcome: 'success' | 'failure', lesson: string): { ok: boolean; error?: string } {
   const raw = String(lesson || '');
   // Secret check on the RAW input first (redaction would hide the evidence).
-  if (looksLikeSecret(raw)) {
+  if (looksLikeCredential(raw)) {
     audit('brahma', 'agent', 'evolution:lesson', 'denied', 'Secret-like lesson refused (never stored).');
     return { ok: false, error: 'Refused: lesson looks like a secret. Secrets are never stored in memory.' };
   }

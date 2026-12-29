@@ -7,11 +7,35 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type { BrahmaMemory, MemoryType } from './types.ts';
+import { looksLikeCredential } from './securityGateway.ts';
+import { atomicWriteFileSync, migrateLegacyFile, readJsonFile, restrictFilePermissions, stateFilePath } from './paths.ts';
 
-const FILE = process.env.BRAHMA_MEMORY_FILE || '/tmp/alo-brahma-memory.json';
+const LEGACY_FILE = '/tmp/alo-brahma-memory.json';
+const FILE = process.env.BRAHMA_MEMORY_FILE?.trim() || stateFilePath('brahma-memory.json');
+
+// Migrate the legacy /tmp state file into the data dir (copy, never delete).
+if (!process.env.BRAHMA_MEMORY_FILE?.trim() && !fs.existsSync(FILE) && fs.existsSync(LEGACY_FILE)) {
+  const m = migrateLegacyFile(LEGACY_FILE, FILE);
+  if (m.migrated) console.log(`[BRAHMA] Migrated legacy memory file ${LEGACY_FILE} → ${FILE}.`);
+}
+restrictFilePermissions(FILE);
+
 let items: BrahmaMemory[] = [];
-try { if (fs.existsSync(FILE)) items = JSON.parse(fs.readFileSync(FILE, 'utf-8')); } catch { items = []; }
-function persist() { try { fs.writeFileSync(FILE, JSON.stringify(items, null, 2), 'utf-8'); } catch { /* ephemeral */ } }
+{
+  const read = readJsonFile<BrahmaMemory[]>(FILE);
+  if (read.ok && Array.isArray(read.value)) items = read.value;
+  else if (read.ok) items = [];
+  else console.error(`[BRAHMA] Memory file unreadable (${read.error}); starting with an empty in-memory set. File preserved.`);
+}
+
+function persist() {
+  try {
+    atomicWriteFileSync(FILE, JSON.stringify(items, null, 2));
+  } catch (e) {
+    // Explicit: a failed memory write is logged, not silently swallowed.
+    console.error(`[BRAHMA] Memory persist failed (${FILE}): ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
 
 function prune() {
   const now = Date.now();
@@ -21,7 +45,7 @@ function prune() {
 export function addMemory(input: { type: MemoryType; key: string; value: string; source?: string; ttlDays?: number; verified?: boolean }): { item: BrahmaMemory; deduped: boolean } {
   prune();
   const value = input.value.trim().slice(0, 2000);
-  if (looksLikeSecret(value)) throw new Error('Refused: value looks like a credential. Secrets belong in the vault/env, not memory.');
+  if (looksLikeCredential(value)) throw new Error('Refused: value looks like a credential. Secrets belong in the vault/env, not memory.');
   const existing = items.find((m) => m.type === input.type && m.value.toLowerCase() === value.toLowerCase());
   if (existing) { existing.updatedAt = new Date().toISOString(); persist(); return { item: existing, deduped: true }; }
   const now = new Date().toISOString();
@@ -49,8 +73,6 @@ export function memoryContext(type: MemoryType, limit = 8): string {
   return listMemories(type).slice(0, limit).map((m) => `- [${m.key}] ${m.value} (source: ${m.source}${m.verified ? ', verified' : ''})`).join('\n');
 }
 /** Secret guard: credentials must never be stored as ordinary memory. */
-const SECRET_LIKE_RE = /(api[_-]?key|password|secret|token|private.?key|id_rsa)\s*[:=]\s*\S{6,}|(AIza|ghp_|sk-)[A-Za-z0-9\-_]{10,}/i;
-export function looksLikeSecret(value: string): boolean { return SECRET_LIKE_RE.test(value); }
 
 export function updateMemory(id: string, value: string): { ok: boolean; item?: BrahmaMemory; error?: string } {
   prune();
@@ -58,7 +80,7 @@ export function updateMemory(id: string, value: string): { ok: boolean; item?: B
   if (!item) return { ok: false, error: 'Memory not found.' };
   const v = value.trim().slice(0, 2000);
   if (!v) return { ok: false, error: 'Value required.' };
-  if (looksLikeSecret(v)) return { ok: false, error: 'Refused: value looks like a credential. Secrets belong in the vault/env, not memory.' };
+  if (looksLikeCredential(v)) return { ok: false, error: 'Refused: value looks like a credential. Secrets belong in the vault/env, not memory.' };
   item.value = v; item.key = v.slice(0, 42); item.updatedAt = new Date().toISOString(); persist();
   return { ok: true, item };
 }
@@ -73,7 +95,7 @@ export function importMemories(incoming: BrahmaMemory[], source = 'import'): { a
   for (const raw of incoming.slice(0, 500)) {
     const value = String(raw?.value || '').trim();
     if (!value) continue;
-    if (looksLikeSecret(value)) { rejectedSecrets++; continue; }
+    if (looksLikeCredential(value)) { rejectedSecrets++; continue; }
     const type = (['personal', 'project', 'operational', 'knowledge'].includes(raw.type) ? raw.type : 'personal') as MemoryType;
     const out = addMemory({ type, key: String(raw.key || ''), value, source, verified: Boolean(raw.verified) });
     if (out.deduped) deduped++; else added++;

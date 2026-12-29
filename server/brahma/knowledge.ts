@@ -14,7 +14,7 @@
 import { audit } from './audit.ts';
 import { getStore, touch, newId, sha256 } from './store.ts';
 import type { KnowledgeItem } from './store.ts';
-import { looksLikeSecret } from './memoryEngine.ts';
+import { looksLikeCredential } from './securityGateway.ts';
 import { scanPromptInjection, redactSecrets } from './securityGateway.ts';
 import { extractDocument } from './documents.ts';
 import { indexDocument, removeDocumentChunks } from './rag.ts';
@@ -40,7 +40,7 @@ export function ingestKnowledge(identity: BrahmaIdentity, input: { title: string
   const source = redactSecrets(String(input.source || 'manual')).slice(0, 200);
   if (!text) return { ok: false, error: 'text required' };
   if (text.length > MAX_TEXT_CHARS) return { ok: false, error: `text too large (${text.length} chars; max ${MAX_TEXT_CHARS})` };
-  if (looksLikeSecret(text)) {
+  if (looksLikeCredential(text)) {
     audit(identity.id, identity.role, 'knowledge:ingest', 'denied', 'Secret-like knowledge text refused (never stored).');
     return { ok: false, error: 'Refused: text looks like it contains a secret. Secrets are never stored in the knowledge base.' };
   }

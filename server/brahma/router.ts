@@ -3,8 +3,9 @@
  * Brain ≠ Gateway ≠ Execution: this router only talks to gateway modules.
  */
 import { Router, type Request, type Response } from 'express';
+import { apiErrorHandler } from '../apiError.ts';
 import type { BrahmaIdentity, MemoryType, OperatingMode } from './types.ts';
-import { resolveIdentity, authMode, scanPromptInjection, redactSecrets, rateLimited, issueCapabilityToken, verifyCapabilityToken } from './securityGateway.ts';
+import { resolveIdentity, authMode, scanPromptInjection, redactSecrets, rateLimited, issueCapabilityToken, verifyCapabilityToken, capabilityIssuanceEnabled } from './securityGateway.ts';
 import { audit, listAudit, verifyChain, auditStats } from './audit.ts';
 import { COMMAND_MATRIX } from './policy.ts';
 import { createApproval, listApprovals, decideApproval, approvalStats } from './approvals.ts';
@@ -28,7 +29,8 @@ import { homeAssistantTest, homeAssistantStates, spotifyStatus, voiceServicesSta
 import { createSnapshot, resticStatus, verifySnapshotRestore, listBackups } from './backup.ts';
 import { brahmaChat, brahmaChatStream, summariseConversation, setPersonality, getPersonality } from './chatCore.ts';
 import { searchMemories } from './semanticMemory.ts';
-import { updateMemory, exportMemories, importMemories, looksLikeSecret } from './memoryEngine.ts';
+import { updateMemory, exportMemories, importMemories } from './memoryEngine.ts';
+import { looksLikeCredential } from './securityGateway.ts';
 import { enqueueAgentTask, queueStats, setAgentConfig } from './agentTasks.ts';
 import { cloneWorkspace, listWorkspaces, listWorkspaceFiles, readWorkspaceFile, writeWorkspaceFile, runWorkspaceCheck, workspaceDiff, pushWorkspace, createWorkspacePullRequest } from './codingWorkspace.ts';
 import { transcribeAudio, synthesizeSpeech } from './voiceServices.ts';
@@ -47,6 +49,31 @@ import { hostExecutorSummary } from './hostExecutor.ts';
 import { retrieveRag, ragAnswer, enqueueIngestion, listIngestionJobs, retryIngestionJob, recoverIngestionJobs, reindexEmbeddings, evaluateRetrieval, ragStats, ingestionWorkerStatus, removeDocumentChunks, indexDocument, backfillIndexes } from './rag.ts';
 
 function id(req: Request): BrahmaIdentity { return resolveIdentity(req); }
+
+/**
+ * Default-deny route policy for /api/brahma. Only the routes below are
+ * reachable without an owner/operator token. Everything else requires a
+ * non-guest identity whenever BRAHMA_OWNER_TOKEN is configured (token mode).
+ * Customer-facing routes are minimal and isolated (customerChat.ts).
+ * Paths are relative to the /api/brahma mount point.
+ */
+export const PUBLIC_BRAHMA_ROUTES: ReadonlyArray<{ method: 'GET' | 'POST'; path: RegExp; purpose: string }> = [
+  { method: 'GET', path: /^\/ready\/?$/, purpose: 'liveness readiness flag (no internals)' },
+  { method: 'GET', path: /^\/version\/?$/, purpose: 'product + version string' },
+  { method: 'GET', path: /^\/status\/?$/, purpose: 'auth mode + caller identity (no secrets)' },
+  { method: 'GET', path: /^\/customer\/status\/?$/, purpose: 'customer isolation summary' },
+  { method: 'GET', path: /^\/customer\/kb\/?$/, purpose: 'public customer knowledge base (read-only)' },
+  { method: 'POST', path: /^\/customer\/chat\/?$/, purpose: 'public customer chat (customer namespace only)' },
+  { method: 'GET', path: /^\/integrations\/spotify\/callback\/?$/, purpose: 'Spotify OAuth redirect (state-verified)' },
+  { method: 'GET', path: /^\/agent-card\/?$/, purpose: 'A2A-style discovery card (declares execution model; no secrets)' },
+  { method: 'GET', path: /^\/host\/executor\/ops\/?$/, purpose: 'host executor op catalogue (names/descriptions only, no execution)' },
+  { method: 'GET', path: /^\/evolution\/metrics\/?$/, purpose: 'aggregate evolution counters (no content)' },
+];
+
+export function isPublicBrahmaRoute(method: string, path: string): boolean {
+  return PUBLIC_BRAHMA_ROUTES.some((r) => r.method === method && r.path.test(path));
+}
+
 function denyWrite(identity: BrahmaIdentity, res: Response): boolean {
   if (identity.role === 'guest') { audit(identity.id, identity.role, 'brahma:write', 'denied', 'Guest write attempt blocked (set BRAHMA_OWNER_TOKEN).'); res.status(401).json({ ok: false, error: 'Owner/operator token required. Set BRAHMA_OWNER_TOKEN on the server (Settings > Secrets) — keys never go to the frontend.' }); return true; }
   return false;
@@ -63,6 +90,19 @@ export function createBrahmaRouter(): Router {
       requestLog.push({ ts: new Date().toISOString(), method: req.method, path: req.baseUrl + req.path, status: res.statusCode, ms: Date.now() - t0 });
       if (requestLog.length > 300) requestLog.shift();
     });
+    next();
+  });
+
+  // Centralized default-deny authentication gate (fail-closed). Per-handler
+  // checks remain in place for role/action rules (owner vs operator, etc.).
+  r.use((req, res, next) => {
+    if (isPublicBrahmaRoute(req.method, req.path)) { next(); return; }
+    const identity = id(req);
+    if (identity.role === 'guest' && authMode() === 'token') {
+      audit(identity.id, identity.role, `${req.method} /api/brahma${req.path}`, 'denied', 'Unauthenticated request blocked by default-deny route policy.');
+      res.status(401).json({ ok: false, error: 'Owner/operator token required.', code: 'AUTH_REQUIRED' });
+      return;
+    }
     next();
   });
 
@@ -111,6 +151,11 @@ export function createBrahmaRouter(): Router {
   r.post('/approvals/:id/decide', (req, res) => {
     const identity = id(req);
     const approve = Boolean(req.body?.approve);
+    // Fail-closed: do not record an approval whose capability token cannot be issued.
+    if (approve && !capabilityIssuanceEnabled()) {
+      res.status(503).json({ ok: false, error: 'Approval not recorded: BRAHMA_HMAC_SECRET (>= 32 chars) is not configured on the server.', code: 'TOKEN_SECRET_MISSING' });
+      return;
+    }
     const out = decideApproval(String(req.params.id), identity, approve, String(req.body?.note || ''));
     if (!out.ok) { res.status(403).json({ ok: false, error: out.error }); return; }
     const capabilityToken = approve && out.request ? issueCapabilityToken(out.request.action, out.request.id) : undefined;
@@ -152,6 +197,11 @@ export function createBrahmaRouter(): Router {
     const identity = id(req); if (denyWrite(identity, res)) return;
     const value = String(req.body?.value || '').trim();
     if (!value) { res.status(400).json({ ok: false, error: 'value required' }); return; }
+    if (looksLikeCredential(value)) {
+      audit(identity.id, identity.role, 'memory:add', 'denied', 'Credential-shaped value refused (never stored in memory).');
+      res.status(400).json({ ok: false, error: 'Refused: value looks like a credential. Secrets belong in the vault/env, not memory.', code: 'CREDENTIAL_REFUSED' });
+      return;
+    }
     const type = (['personal', 'project', 'operational', 'knowledge'].includes(req.body?.type) ? req.body.type : 'personal') as MemoryType;
     const out = addMemory({ type, key: String(req.body?.key || ''), value, source: identity.id, ttlDays: req.body?.ttlDays, verified: Boolean(req.body?.verified) });
     audit(identity.id, identity.role, 'memory:add', 'allowed', `${type}: ${redactSecrets(out.item.key)}`);
@@ -469,7 +519,7 @@ export function createBrahmaRouter(): Router {
   });
   r.patch('/memory/:id', (req, res) => {
     const identity = id(req); if (denyWrite(identity, res)) return;
-    if (looksLikeSecret(String(req.body?.value || ''))) { res.status(400).json({ ok: false, error: 'Refused: looks like a credential.' }); return; }
+    if (looksLikeCredential(String(req.body?.value || ''))) { res.status(400).json({ ok: false, error: 'Refused: looks like a credential.' }); return; }
     const out = updateMemory(String(req.params.id), String(req.body?.value || ''));
     if (!out.ok) { res.status(400).json({ ok: false, error: out.error }); return; }
     audit(identity.id, identity.role, 'memory:correct', 'allowed', out.item!.key);
@@ -954,5 +1004,7 @@ export function createBrahmaRouter(): Router {
     res.status(out.ok ? 200 : 400).json({ ok: out.ok, reason: out.reason });
   });
 
+  // Terminal JSON error handler for this router: no stack traces or raw error text to clients.
+  r.use(apiErrorHandler);
   return r;
 }

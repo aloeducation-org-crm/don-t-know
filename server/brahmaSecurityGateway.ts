@@ -1,5 +1,18 @@
+/**
+ * DEPRECATED LEGACY MODULE — retained, not authoritative.
+ *
+ * The authoritative security implementation is server/brahma/securityGateway.ts
+ * (token secret policy, capability tokens, auth gates, prompt-injection scan,
+ * credential detection, rate limiting). This file is kept only because the
+ * legacy suite (tests/brahma.test.ts) exercises it. It shares the same token
+ * secret policy (resolveTokenSecret) and the same data directory, writes
+ * atomically, and quarantines unreadable state instead of overwriting it.
+ * Migration map: docs/SECURITY-MIGRATION.md.
+ */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { atomicWriteFileSync, quarantineCorruptFile, stateFilePath } from './brahma/paths.ts';
+import { resolveTokenSecret } from './brahma/securityGateway.ts';
 
 // ---------- Roles, Modes & Authorization Matrix ----------
 
@@ -120,8 +133,21 @@ export interface SecurityState {
   blockedActions: number;
 }
 
-const SECURITY_FILE = '/tmp/alo-brahma-security.json';
-const HMAC_SECRET = process.env.BRAHMA_HMAC_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+const SECURITY_FILE = stateFilePath('brahma-security.json');
+
+/** Single secret policy: the authoritative gateway decides (no hardcoded or silent fallback). */
+function hmacSecret(): string {
+  const secret = resolveTokenSecret();
+  if (!secret) throw new Error('Capability tokens unavailable: set BRAHMA_HMAC_SECRET (>= 32 chars).');
+  return secret;
+}
+
+/** Never silently discard an unreadable state file: preserve it, then start clean. */
+function quarantineAndWarn(file: string, err: unknown): void {
+  const reason = err instanceof Error ? err.message : String(err);
+  const r = quarantineCorruptFile(file);
+  console.error(`[BRAHMA legacy] state unreadable (${reason}); ${r.ok ? `preserved at ${r.quarantinedTo}` : `quarantine failed: ${r.error}`}`);
+}
 const usedJtis = new Set<string>();
 
 function computeEntryHash(entry: Omit<AuditEntry, 'hash'>): string {
@@ -174,17 +200,17 @@ let secState: SecurityState = (() => {
         };
       }
     }
-  } catch {
-    // Fallback to clean genesis chain
+  } catch (err) {
+    quarantineAndWarn(SECURITY_FILE, err);
   }
   return defaultSecurityState();
 })();
 
 function saveSecState(): void {
   try {
-    fs.writeFileSync(SECURITY_FILE, JSON.stringify(secState, null, 2), 'utf-8');
-  } catch {
-    // Ephemeral fallback
+    atomicWriteFileSync(SECURITY_FILE, JSON.stringify(secState, null, 2));
+  } catch (err) {
+    console.error(`[BRAHMA legacy] security state not persisted: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
@@ -278,7 +304,7 @@ export function issueCapabilityToken(params: {
     exp: now + ttl,
   };
   const body = Buffer.from(JSON.stringify(claims)).toString('base64url');
-  const sig = crypto.createHmac('sha256', HMAC_SECRET).update(body).digest('base64url');
+  const sig = crypto.createHmac('sha256', hmacSecret()).update(body).digest('base64url');
   return { token: `${body}.${sig}`, claims };
 }
 
@@ -290,7 +316,7 @@ export function verifyCapabilityToken(
   if (!token || !token.includes('.')) return { ok: false, error: 'Malformed capability token.' };
   const [body, sig] = token.split('.');
   if (!body || !sig) return { ok: false, error: 'Incomplete token structure.' };
-  const expectedSig = crypto.createHmac('sha256', HMAC_SECRET).update(body).digest('base64url');
+  const expectedSig = crypto.createHmac('sha256', hmacSecret()).update(body).digest('base64url');
   const sigBuf = Buffer.from(sig);
   const expBuf = Buffer.from(expectedSig);
   if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {

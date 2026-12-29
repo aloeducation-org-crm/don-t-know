@@ -7,9 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import { createZaraCapabilitiesRouter, getMemoryContextSummary } from './server/zaraCapabilities.ts';
 import { createBrahmaRouter } from './server/brahma/router.ts';
-import { productionAuthGuard, resolveIdentity, scanPromptInjection } from './server/brahma/securityGateway.ts';
+import { apiErrorHandler } from './server/apiError.ts';
+import { productionAuthGuard, resolveIdentity, scanPromptInjection, tokenSecretStatus } from './server/brahma/securityGateway.ts';
 import { audit } from './server/brahma/audit.ts';
 import { agentCard } from './server/brahma/evolution.ts';
+import { migrateLegacyFile, readJsonFile, atomicWriteFileSync, quarantineCorruptFile, restrictFilePermissions, stateFilePath } from './server/brahma/paths.ts';
+import { buildUbuntuTaskArgv, formatUbuntuTaskCommand, isValidProjectId, isValidToolName } from './server/shellQuote.ts';
+import { createHash } from 'node:crypto';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -20,6 +24,12 @@ const prodGuard = productionAuthGuard();
 if (!prodGuard.ok) {
   console.error(`[ALO AI Server] FATAL: ${prodGuard.error}`);
   process.exit(1);
+}
+for (const w of prodGuard.warnings ?? []) console.warn(`[ALO AI Server] WARNING: ${w}`);
+{
+  // Logs the secret *status* only — never the secret or any token.
+  const ts = tokenSecretStatus();
+  console.log(`[ALO AI Server] capability tokens: ${ts.enabled ? `enabled (${ts.mode})` : `disabled (${ts.mode})`}`);
 }
 
 // ---------- Gemini API Clients (Server-Side Only) ----------
@@ -80,10 +90,16 @@ interface McpProjectNamespace {
   auditLog: McpAuditEntry[];
 }
 
-const REGISTRY_FILE = process.env.ALO_MCP_REGISTRY_FILE || '/tmp/alo-mcp-gateway-registry.json';
+const LEGACY_REGISTRY_FILE = '/tmp/alo-mcp-gateway-registry.json';
+const REGISTRY_FILE = process.env.ALO_MCP_REGISTRY_FILE?.trim() || stateFilePath('mcp-registry.json');
+let registryStatus: { file: string; source: 'file' | 'defaults' | 'legacy-migrated'; quarantinedTo?: string; lastPersistError?: string } = { file: REGISTRY_FILE, source: 'defaults' };
 
-function shellQuote(arg: string): string {
-  return `'${String(arg).replace(/'/g, `'\\''`)}'`;
+/** Control characters (incl. CR/LF/NUL/ESC) are refused in generated commands: a pasted newline would execute the next line. */
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
+const VARIANT_ID_RE = /^var-[a-f0-9]{6}$/;
+
+function sha256Short(s: string): string {
+  return createHash('sha256').update(s).digest('hex').slice(0, 16);
 }
 
 function requireOwnerOrOperator(req: Request, res: Response, next: () => void): void {
@@ -165,24 +181,47 @@ function defaultNamespaces(): McpProjectNamespace[] {
 }
 
 function loadNamespaces(): McpProjectNamespace[] {
-  try {
-    if (fs.existsSync(REGISTRY_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(REGISTRY_FILE, 'utf-8'));
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+  // One-time migration of the legacy /tmp registry (copied, never deleted).
+  if (!process.env.ALO_MCP_REGISTRY_FILE?.trim() && !fs.existsSync(REGISTRY_FILE) && fs.existsSync(LEGACY_REGISTRY_FILE)) {
+    const m = migrateLegacyFile(LEGACY_REGISTRY_FILE, REGISTRY_FILE);
+    if (m.migrated) {
+      registryStatus.source = 'legacy-migrated';
+      console.log(`[ALO AI Server] Migrated MCP registry ${LEGACY_REGISTRY_FILE} -> ${REGISTRY_FILE} (${m.bytes} bytes; legacy copy kept).`);
+    } else if (m.reason) {
+      console.error(`[ALO AI Server] MCP registry migration failed: ${m.reason}`);
     }
-  } catch {
-    // Fallback to defaults if file unreadable
+  }
+  if (!fs.existsSync(REGISTRY_FILE)) return defaultNamespaces();
+  restrictFilePermissions(REGISTRY_FILE);
+  const read = readJsonFile<unknown>(REGISTRY_FILE);
+  if (!read.ok) {
+    // Corrupt registry: preserve the bytes aside for recovery, then start
+    // from defaults. Never silently overwrite unreadable state.
+    const q = quarantineCorruptFile(REGISTRY_FILE);
+    console.error(`[ALO AI Server] MCP registry corrupt (${read.error}). ${q.ok ? `Preserved as ${q.quarantinedTo}.` : `Quarantine failed: ${q.error}.`}`);
+    registryStatus = { file: REGISTRY_FILE, source: 'defaults', quarantinedTo: q.quarantinedTo };
+    return defaultNamespaces();
+  }
+  if (Array.isArray(read.value) && read.value.length > 0) {
+    registryStatus = { ...registryStatus, source: registryStatus.source === 'legacy-migrated' ? 'legacy-migrated' : 'file' };
+    return read.value as McpProjectNamespace[];
   }
   return defaultNamespaces();
 }
 
 let namespaces: McpProjectNamespace[] = loadNamespaces();
 
-function persistNamespaces(): void {
+/** Atomic persist. Returns false (and records the error) instead of failing silently. */
+function persistNamespaces(): boolean {
   try {
-    fs.writeFileSync(REGISTRY_FILE, JSON.stringify(namespaces, null, 2), 'utf-8');
-  } catch {
-    // Ephemeral container fallback
+    atomicWriteFileSync(REGISTRY_FILE, JSON.stringify(namespaces, null, 2));
+    registryStatus.lastPersistError = undefined;
+    return true;
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    registryStatus.lastPersistError = msg;
+    console.error(`[ALO AI Server] MCP registry persist FAILED (${REGISTRY_FILE}): ${msg}`);
+    return false;
   }
 }
 
@@ -247,6 +286,11 @@ function detectIntent(prompt: string): AssistantIntent {
 
 // ---------- Express App ----------
 const app = express();
+// Reverse-proxy trust must be declared by the operator (TRUST_PROXY=<hops>, e.g. 1 behind nginx).
+// Otherwise req.ip is the socket address and X-Forwarded-For is ignored.
+const trustProxyRaw = (process.env.TRUST_PROXY || '').trim();
+if (/^\d+$/.test(trustProxyRaw)) app.set('trust proxy', Number(trustProxyRaw));
+
 app.use(express.json({ limit: '1mb' }));
 
 // Health endpoint for the live server
@@ -382,7 +426,7 @@ app.post('/api/assistant', requireOwnerOrOperator, async (req: Request, res: Res
         ? 'Gemini API key was rejected — check Settings > Secrets.'
         : msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')
           ? 'Gemini rate limit or quota reached — try again shortly or upgrade key in Settings > Secrets.'
-          : `Assistant error: ${msg.slice(0, 240)}`,
+          : 'Assistant provider error. The incident was logged on the server.',
       code: 'GEMINI_ERROR',
     });
   }
@@ -456,12 +500,12 @@ app.post('/api/tts', requireOwnerOrOperator, async (req: Request, res: Response)
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[api/tts] TTS error:', msg);
-    res.status(502).json({ error: `TTS unavailable: ${msg.slice(0, 180)}` });
+    res.status(502).json({ error: 'TTS provider unavailable. The incident was logged on the server.', code: 'TTS_ERROR' });
   }
 });
 
 // ---------- Real Virtual MCP Namespace Gateway Routes ----------
-app.get('/api/mcp/projects', (_req: Request, res: Response) => {
+app.get('/api/mcp/projects', requireOwnerOrOperator, (_req: Request, res: Response) => {
   res.json({
     gateway: 'alo-virtual-mcp-gateway/1.0',
     isolationMode: 'per-project-namespace-and-port',
@@ -523,22 +567,46 @@ app.post('/api/mcp/projects', requireOwnerOrOperator, (req: Request, res: Respon
     ],
   };
   namespaces.push(proj);
-  persistNamespaces();
+  if (!persistNamespaces()) {
+    namespaces = namespaces.filter((n) => n.id !== proj.id);
+    res.status(500).json({ error: 'Could not persist MCP registry; project not created.', code: 'PERSIST_FAILED' });
+    return;
+  }
+  audit(resolveIdentity(req).id, resolveIdentity(req).role, 'mcp:namespace_created', 'allowed', `project=${proj.id} port=${proj.mcpPort}`);
   res.status(201).json({ project: proj, created: true });
 });
 
 app.post('/api/mcp/:projectId/invoke', requireOwnerOrOperator, (req: Request, res: Response) => {
-  const projectId = sanitizeSlug(String(req.params.projectId || ''));
-  const proj = namespaces.find((n) => n.id === projectId);
+  const rawProjectId = String(req.params.projectId || '');
+  if (!isValidProjectId(rawProjectId)) {
+    res.status(400).json({ error: 'Invalid project id (lowercase letters, digits, - or _; max 32).', code: 'INVALID_PROJECT_ID' });
+    return;
+  }
+  const proj = namespaces.find((n) => n.id === rawProjectId);
   if (!proj) {
-    res.status(404).json({ error: `Unknown MCP namespace '${projectId}'.` });
+    res.status(404).json({ error: `Unknown MCP namespace '${rawProjectId}'.` });
     return;
   }
 
   const tool = typeof req.body?.tool === 'string' && req.body.tool.trim() ? req.body.tool.trim() : 'worktree_edit';
+  if (!isValidToolName(tool)) {
+    res.status(400).json({ error: 'Invalid tool name.', code: 'INVALID_TOOL' });
+    return;
+  }
   const instruction = typeof req.body?.instruction === 'string' ? req.body.instruction.trim() : '';
   if (!instruction) {
     res.status(400).json({ error: 'Task instruction is required.' });
+    return;
+  }
+  if (instruction.length > 4000) {
+    res.status(400).json({ error: 'Task instruction exceeds 4000 characters.', code: 'INSTRUCTION_TOO_LONG' });
+    return;
+  }
+  if (CONTROL_CHARS_RE.test(instruction)) {
+    // A pasted newline/CR/NUL would make the generated terminal command run
+    // extra lines or be truncated. Refuse rather than silently rewrite.
+    audit(resolveIdentity(req).id, resolveIdentity(req).role, 'mcp:invoke', 'denied', `project=${proj.id} control characters in instruction (sha256=${sha256Short(instruction)})`);
+    res.status(400).json({ error: 'Instruction contains control characters (newline, carriage return, tab, NUL or escape). Use a single line of plain text.', code: 'INVALID_INSTRUCTION' });
     return;
   }
 
@@ -572,6 +640,8 @@ app.post('/api/mcp/:projectId/invoke', requireOwnerOrOperator, (req: Request, re
     createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     verdict: 'STAGED',
   };
+  const prevVariants = proj.activeVariants;
+  const prevAudit = proj.auditLog;
   proj.activeVariants = [variant, ...proj.activeVariants].slice(0, 8);
   const auditEntry: McpAuditEntry = {
     ts: Math.floor(Date.now() / 1000),
@@ -580,25 +650,42 @@ app.post('/api/mcp/:projectId/invoke', requireOwnerOrOperator, (req: Request, re
     projectId: proj.id,
     tool,
     variantId: varId,
-    detail: `Isolated variant ${varId} staged in namespace ${proj.namespacePath} (port ${proj.mcpPort}). Ubuntu host execution requires running alo-project CLI on your server.`,
+    detail: `Isolated variant ${varId} staged in namespace ${proj.namespacePath} (port ${proj.mcpPort}). Command generated for manual execution only; nothing was run on the host.`,
   };
   proj.auditLog = [auditEntry, ...proj.auditLog].slice(0, 40);
-  persistNamespaces();
+  if (!persistNamespaces()) {
+    proj.activeVariants = prevVariants;
+    proj.auditLog = prevAudit;
+    res.status(500).json({ error: 'Could not persist MCP registry; variant not staged.', code: 'PERSIST_FAILED' });
+    return;
+  }
+
+  // Audit the command generation itself. The instruction is recorded only as
+  // a hash so audit logs never hold free-form task text or secrets.
+  const actor = resolveIdentity(req);
+  audit(actor.id, actor.role, 'mcp:ubuntu_command_generated', 'allowed', `project=${proj.id} variant=${varId} tool=${tool} instructionSha256=${sha256Short(instruction)} autoExecuted=false`);
 
   res.status(201).json({
     ok: true,
     namespace: proj.namespacePath,
     mcpPort: proj.mcpPort,
     sandboxMode: proj.sandboxMode,
-    ubuntuCommand: `sudo alo-project task ${shellQuote(proj.id)} ${shellQuote(instruction)}`,
+    // Printable POSIX command for MANUAL terminal use. Never auto-executed.
+    ubuntuCommand: formatUbuntuTaskCommand(proj.id, instruction),
+    ubuntuArgv: buildUbuntuTaskArgv(proj.id, instruction),
+    autoExecuted: false,
     variant,
     audit: auditEntry,
     note: 'Staged inside this Virtual MCP Gateway namespace (isolated from other projects). Run the printed alo-project command on your Ubuntu host or attach your live Ubuntu daemon URL to execute on remote files.',
   });
 });
 
-app.get('/api/mcp/:projectId/audit', (req: Request, res: Response) => {
-  const projectId = sanitizeSlug(String(req.params.projectId || ''));
+app.get('/api/mcp/:projectId/audit', requireOwnerOrOperator, (req: Request, res: Response) => {
+  if (!isValidProjectId(String(req.params.projectId || ''))) {
+    res.status(400).json({ error: 'Invalid project id.', code: 'INVALID_PROJECT_ID' });
+    return;
+  }
+  const projectId = String(req.params.projectId);
   const proj = namespaces.find((n) => n.id === projectId);
   if (!proj) {
     res.status(404).json({ error: `Unknown MCP namespace '${projectId}'.` });
@@ -613,13 +700,23 @@ app.get('/api/mcp/:projectId/audit', (req: Request, res: Response) => {
 });
 
 app.post('/api/mcp/:projectId/variants/:variantId/cleanup', requireOwnerOrOperator, (req: Request, res: Response) => {
-  const projectId = sanitizeSlug(String(req.params.projectId || ''));
+  const projectId = String(req.params.projectId || '');
   const variantId = String(req.params.variantId || '');
+  if (!isValidProjectId(projectId)) {
+    res.status(400).json({ error: 'Invalid project id.', code: 'INVALID_PROJECT_ID' });
+    return;
+  }
+  if (!VARIANT_ID_RE.test(variantId)) {
+    res.status(400).json({ error: 'Invalid variant id.', code: 'INVALID_VARIANT_ID' });
+    return;
+  }
   const proj = namespaces.find((n) => n.id === projectId);
   if (!proj) {
     res.status(404).json({ error: `Unknown MCP namespace '${projectId}'.` });
     return;
   }
+  const prevVariants = proj.activeVariants;
+  const prevAudit = proj.auditLog;
   proj.activeVariants = proj.activeVariants.filter((v) => v.variantId !== variantId);
   proj.auditLog = [
     {
@@ -632,7 +729,14 @@ app.post('/api/mcp/:projectId/variants/:variantId/cleanup', requireOwnerOrOperat
     },
     ...proj.auditLog,
   ].slice(0, 40);
-  persistNamespaces();
+  if (!persistNamespaces()) {
+    proj.activeVariants = prevVariants;
+    proj.auditLog = prevAudit;
+    res.status(500).json({ error: 'Could not persist MCP registry; cleanup not saved.', code: 'PERSIST_FAILED' });
+    return;
+  }
+  const actor = resolveIdentity(req);
+  audit(actor.id, actor.role, 'mcp:variant_cleaned', 'allowed', `project=${proj.id} variant=${variantId}`);
   res.json({ ok: true, projectId: proj.id, variantId });
 });
 
@@ -642,7 +746,13 @@ function invokeNamespaceInternal(
   tool: string,
   instruction: string,
 ): { ok: boolean; status: number; data: Record<string, unknown> } {
-  const proj = namespaces.find((n) => n.id === sanitizeSlug(projectId));
+  if (!isValidProjectId(String(projectId || '')) || !isValidToolName(String(tool || ''))) {
+    return { ok: false, status: 400, data: { error: 'Invalid project id or tool name.' } };
+  }
+  if (CONTROL_CHARS_RE.test(String(instruction || '')) || String(instruction || '').length > 4000) {
+    return { ok: false, status: 400, data: { error: 'Instruction contains control characters or exceeds 4000 characters.' } };
+  }
+  const proj = namespaces.find((n) => n.id === projectId);
   if (!proj) return { ok: false, status: 404, data: { error: `Unknown namespace ${projectId}` } };
   if (!proj.allowedTools.includes(tool)) {
     return { ok: false, status: 403, data: { error: `Tool '${tool}' blocked for ${proj.id}` } };
@@ -671,7 +781,10 @@ function invokeNamespaceInternal(
     },
     ...proj.auditLog,
   ].slice(0, 40);
-  persistNamespaces();
+  if (!persistNamespaces()) {
+    proj.activeVariants = proj.activeVariants.filter((v) => v.variantId !== varId);
+    return { ok: false, status: 500, data: { error: 'Could not persist MCP registry; variant not staged.', code: 'PERSIST_FAILED' } };
+  }
   return { ok: true, status: 201, data: { variant, mcpPort: proj.mcpPort, namespace: proj.namespacePath } };
 }
 
@@ -705,6 +818,8 @@ async function start() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
+  // Terminal JSON error handler: unexpected errors never leak HTML or stack traces.
+  app.use(apiErrorHandler);
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[ALO AI Server] Listening on http://0.0.0.0:${PORT} (mode=${isProd ? 'prod' : 'dev'})`);

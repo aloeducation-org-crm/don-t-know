@@ -11,10 +11,28 @@ import fs from 'node:fs';
 import type { BrahmaIdentity, BrahmaSkill, SkillManifest } from './types.ts';
 import { audit } from './audit.ts';
 
-const FILE = process.env.BRAHMA_SKILLS_FILE || '/tmp/alo-brahma-skills.json';
+import { atomicWriteFileSync, migrateLegacyFile, readJsonFile, restrictFilePermissions, stateFilePath } from './paths.ts';
+
+const LEGACY_FILE = '/tmp/alo-brahma-skills.json';
+const FILE = process.env.BRAHMA_SKILLS_FILE?.trim() || stateFilePath('brahma-skills.json');
+if (!process.env.BRAHMA_SKILLS_FILE?.trim() && !fs.existsSync(FILE) && fs.existsSync(LEGACY_FILE)) {
+  const m = migrateLegacyFile(LEGACY_FILE, FILE);
+  if (m.migrated) console.log(`[BRAHMA] Migrated legacy skill registry ${LEGACY_FILE} → ${FILE}.`);
+}
+restrictFilePermissions(FILE);
 let skills: BrahmaSkill[] = [];
-try { if (fs.existsSync(FILE)) skills = JSON.parse(fs.readFileSync(FILE, 'utf-8')); } catch { skills = []; }
-function persist() { try { fs.writeFileSync(FILE, JSON.stringify(skills, null, 2), 'utf-8'); } catch { /* ephemeral */ } }
+{
+  const read = readJsonFile<BrahmaSkill[]>(FILE);
+  if (read.ok && Array.isArray(read.value)) skills = read.value;
+  else if (!read.ok && fs.existsSync(FILE)) console.error(`[BRAHMA] Skill registry unreadable (${read.error}); starting empty. File preserved.`);
+}
+function persist() {
+  try {
+    atomicWriteFileSync(FILE, JSON.stringify(skills, null, 2));
+  } catch (e) {
+    console.error(`[BRAHMA] Skill registry persist failed (${FILE}): ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
 
 const DANGEROUS: { re: RegExp; reason: string }[] = [
   { re: /\beval\s*\(/, reason: 'eval() blocked' },

@@ -9,7 +9,10 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist",
-    "lint": "tsc --noEmit",
+    "typecheck:frontend": "tsc --noEmit",
+    "typecheck:server": "tsc -p tsconfig.server.json --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "lint": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "lint:server": "tsc -p tsconfig.server.json --noEmit",
     "test:brahma": "tsx tests/brahma-security.test.ts",
     "test:brahma:legacy": "tsx tests/brahma.test.ts",
@@ -19,7 +22,12 @@
     "test:brahma:extensions": "tsx tests/brahma-extensions.test.ts",
     "test:brahma:evolution": "tsx tests/brahma-evolution.test.ts",
     "test:brahma:master": "tsx tests/brahma-master.test.ts",
-    "test:brahma:rag": "tsx tests/brahma-rag.test.ts"
+    "test:brahma:rag": "tsx tests/brahma-rag.test.ts",
+    "test:platform:server": "tsx tests/platform-server.test.ts",
+    "test:platform:tokens": "tsx tests/platform-tokens.test.ts",
+    "test:platform:persistence": "tsx tests/platform-persistence.test.ts",
+    "test:platform:adapters": "tsx tests/platform-dashboard-adapters.test.ts",
+    "test": "tsx tests/run-all.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-simd-compat": "^0.19.3",

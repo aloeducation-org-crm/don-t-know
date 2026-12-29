@@ -8,18 +8,38 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type { AuditEvent, BrahmaRole } from './types.ts';
+import { migrateLegacyFile, readTextFile, restrictFilePermissions, stateFilePath } from './paths.ts';
 
-const AUDIT_FILE = process.env.BRAHMA_AUDIT_FILE || '/tmp/alo-brahma-audit.jsonl';
+const LEGACY_AUDIT_FILE = '/tmp/alo-brahma-audit.jsonl';
+const AUDIT_FILE = process.env.BRAHMA_AUDIT_FILE?.trim() || stateFilePath('brahma-audit.jsonl');
 const MAX_IN_MEMORY = 500;
 
 let seq = 0;
 let lastHash = 'GENESIS';
 const buffer: AuditEvent[] = [];
+let corruptLines = 0;
+let failedWrites = 0;
+let syncErrors = 0;
+let loadedFrom = 'memory';
 
-// Load chain head from disk (best-effort)
-try {
-  if (fs.existsSync(AUDIT_FILE)) {
-    const lines = fs.readFileSync(AUDIT_FILE, 'utf-8').trim().split('\n').filter(Boolean);
+// Migrate a legacy /tmp audit file into the application data dir. The old
+// file is copied, never deleted, so no audit history is lost.
+if (!process.env.BRAHMA_AUDIT_FILE?.trim() && !fs.existsSync(AUDIT_FILE) && fs.existsSync(LEGACY_AUDIT_FILE)) {
+  const m = migrateLegacyFile(LEGACY_AUDIT_FILE, AUDIT_FILE);
+  if (m.migrated) {
+    console.log(`[BRAHMA] Migrated legacy audit file ${LEGACY_AUDIT_FILE} → ${AUDIT_FILE} (${m.bytes} bytes).`);
+  } else if (m.reason && m.reason !== 'no legacy file') {
+    console.error(`[BRAHMA] Legacy audit migration failed: ${m.reason}`);
+  }
+}
+restrictFilePermissions(AUDIT_FILE);
+
+// Load chain head from disk. Corrupt lines are counted and reported, never
+// silently discarded without a trace.
+if (fs.existsSync(AUDIT_FILE)) {
+  const read = readTextFile(AUDIT_FILE);
+  if (read.ok) {
+    const lines = read.text.trim().split('\n').filter(Boolean);
     for (const line of lines.slice(-MAX_IN_MEMORY)) {
       try {
         const ev = JSON.parse(line) as AuditEvent;
@@ -27,12 +47,16 @@ try {
         seq = Math.max(seq, ev.seq);
         lastHash = ev.hash;
       } catch {
-        /* skip corrupt line */
+        corruptLines++;
       }
     }
+    loadedFrom = 'file';
+    if (corruptLines > 0) {
+      console.error(`[BRAHMA] Audit file contains ${corruptLines} corrupt line(s) in the loaded window; they were skipped and are preserved on disk.`);
+    }
+  } else {
+    console.error(`[BRAHMA] Audit file unreadable (${read.error}); continuing from in-memory chain. Corrupt file preserved.`);
   }
-} catch {
-  /* ephemeral container fallback */
 }
 
 let fileOffset = 0;
@@ -67,7 +91,11 @@ function syncFromDisk(): void {
       } catch { /* skip malformed/partial line */ }
     }
     if (buffer.length > MAX_IN_MEMORY) buffer.splice(0, buffer.length - MAX_IN_MEMORY);
-  } catch { /* file unavailable (read-only FS): keep in-memory head */ }
+  } catch {
+    // File unavailable (read-only FS / raced delete): keep the in-memory
+    // head. Counted in auditStats() so the condition is observable.
+    syncErrors++;
+  }
 }
 
 function computeHash(prevHash: string, seq: number, ts: string, action: string, detail: string): string {
@@ -96,9 +124,13 @@ export function audit(
   try {
     const line = `${JSON.stringify(ev)}\n`;
     fs.appendFileSync(AUDIT_FILE, line, 'utf-8');
+    restrictFilePermissions(AUDIT_FILE);
     fileOffset += Buffer.byteLength(line);
-  } catch {
-    /* ignore write error on read-only FS */
+  } catch (e) {
+    // Persistence failure is explicit: counted and logged, never silent.
+    // The in-memory chain still verifies, but operators can see the failure.
+    failedWrites++;
+    console.error(`[BRAHMA] Audit write failed (${AUDIT_FILE}): ${e instanceof Error ? e.message : String(e)}`);
   }
   return ev;
 }
@@ -136,6 +168,10 @@ export function auditStats() {
     lastSeq: seq,
     lastHash,
     file: AUDIT_FILE,
+    loadedFrom,
+    corruptLines,
+    failedWrites,
+    syncErrors,
     chainOk: verifyChain().ok,
   };
 }

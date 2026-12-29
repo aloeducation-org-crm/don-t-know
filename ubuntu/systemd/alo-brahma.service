@@ -11,7 +11,9 @@ WorkingDirectory=/opt/alo-brahma
 EnvironmentFile=/opt/alo-brahma/.env
 Environment=NODE_ENV=production
 Environment=BRAHMA_SERVER=A
-ExecStart=/usr/bin/node --experimental-strip-types server.ts
+# Same loader as `npm start` (tsx). Node's built-in type stripping cannot run this
+# codebase: it imports types as values (e.g. `import { Request } from 'express'`).
+ExecStart=/usr/bin/node --import tsx server.ts
 Restart=on-failure
 RestartSec=5
 StartLimitBurst=5

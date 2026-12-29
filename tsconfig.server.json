@@ -2,7 +2,12 @@
   "compilerOptions": {
     "target": "ES2024",
     "module": "ES2022",
-    "lib": ["ES2023", "DOM", "DOM.Iterable", "ESNext.Temporal"],
+    "lib": [
+      "ES2023",
+      "DOM",
+      "DOM.Iterable",
+      "ESNext.Temporal"
+    ],
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
     "noEmit": true,
@@ -10,7 +15,13 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "types": ["node"]
+    "types": [
+      "node"
+    ]
   },
-  "include": ["server.ts", "server/zaraCapabilities.ts", "server/brahma/**/*.ts", "tests/**/*.ts"]
+  "include": [
+    "server.ts",
+    "server/**/*.ts",
+    "tests/**/*.ts"
+  ]
 }
