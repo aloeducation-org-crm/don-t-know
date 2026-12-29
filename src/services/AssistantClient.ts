@@ -1,4 +1,13 @@
 import type { VoiceLang } from './VoiceAgent.ts';
+import { getBrahmaToken } from './BrahmaClient.ts';
+
+function authHeaders(json = true): Record<string, string> {
+  const h: Record<string, string> = {};
+  if (json) h['Content-Type'] = 'application/json';
+  const tok = getBrahmaToken();
+  if (tok) h.Authorization = `Bearer ${tok}`;
+  return h;
+}
 
 export interface GroundedSource {
   title: string;
@@ -13,6 +22,13 @@ export interface AssistantResponse {
   spokenSummary: string;
   sources: GroundedSource[];
   directSearchUrl?: string;
+  conversationId?: string;
+  memorySaved?: {
+    mcpServer: string;
+    mcpAuthorized: boolean;
+    totalTurns: number;
+    savedFact?: string;
+  };
   error?: string;
   code?: string;
 }
@@ -68,15 +84,19 @@ export async function askLiveAssistant(params: {
   prompt: string;
   lang: VoiceLang;
   lockedProjectId?: string | null;
+  conversationId?: string;
+  isFirstTurn?: boolean;
 }): Promise<AssistantResponse> {
   try {
     const res = await fetch('/api/assistant', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(true),
       body: JSON.stringify({
         prompt: params.prompt,
         lang: params.lang,
         lockedProjectId: params.lockedProjectId ?? '',
+        conversationId: params.conversationId ?? 'zara-main',
+        isFirstTurn: Boolean(params.isFirstTurn),
       }),
     });
     const data = (await res.json()) as Partial<AssistantResponse>;
@@ -98,6 +118,8 @@ export async function askLiveAssistant(params: {
       spokenSummary: data.spokenSummary || data.answer?.slice(0, 180) || '',
       sources: Array.isArray(data.sources) ? data.sources : [],
       directSearchUrl: data.directSearchUrl,
+      conversationId: data.conversationId,
+      memorySaved: data.memorySaved,
     };
   } catch {
     return {
@@ -116,9 +138,31 @@ export async function askLiveAssistant(params: {
   }
 }
 
+export async function recordConversationTurn(params: {
+  role: 'owner' | 'assistant' | 'system';
+  text: string;
+  lang: VoiceLang;
+  conversationId?: string;
+}): Promise<void> {
+  try {
+    await fetch('/api/memory-vault/turn', {
+      method: 'POST',
+      headers: authHeaders(true),
+      body: JSON.stringify({
+        role: params.role,
+        text: params.text,
+        lang: params.lang,
+        conversationId: params.conversationId ?? 'zara-main',
+      }),
+    });
+  } catch {
+    // Non-blocking best-effort logging for local UI commands
+  }
+}
+
 export async function fetchMcpProjects(): Promise<LiveMcpProject[] | null> {
   try {
-    const res = await fetch('/api/mcp/projects');
+    const res = await fetch('/api/mcp/projects', { headers: authHeaders(false) });
     if (!res.ok) return null;
     const data = (await res.json()) as { projects?: LiveMcpProject[] };
     return Array.isArray(data.projects) ? data.projects : null;
@@ -135,7 +179,7 @@ export async function createMcpProject(payload: {
   try {
     const res = await fetch('/api/mcp/projects', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(true),
       body: JSON.stringify(payload),
     });
     const data = (await res.json()) as { project?: LiveMcpProject; error?: string };
@@ -163,7 +207,7 @@ export async function invokeMcpNamespace(
   try {
     const res = await fetch(`/api/mcp/${encodeURIComponent(projectId)}/invoke`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(true),
       body: JSON.stringify({ tool, instruction }),
     });
     const data = await res.json();

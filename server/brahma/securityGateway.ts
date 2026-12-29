@@ -53,48 +53,164 @@ export function resolveIdentity(req: Request): BrahmaIdentity {
  * - consumed/revoked entries pruned after exp.
  * Legacy tokens without jti still verify; consumption falls back to token hash.
  */
-const consumedJti = new Map<string, number>();
-const revokedJti = new Map<string, number>();
-function pruneTokenMaps(now: number): void {
-  for (const [k, exp] of consumedJti) if (exp < now) consumedJti.delete(k);
-  for (const [k, exp] of revokedJti) if (exp < now) revokedJti.delete(k);
+import { getStore, transactStore } from './store.ts';
+
+function pruneTokenRecord(rec: Record<string, number>, now: number): boolean {
+  let changed = false;
+  for (const [k, exp] of Object.entries(rec)) {
+    if (exp < now) { delete rec[k]; changed = true; }
+  }
+  return changed;
 }
-export function issueCapabilityToken(action: string, approvalId: string, ttlSec = 300): string {
+
+export function issueCapabilityToken(action: string, approvalId: string, ttlSec = 300, payloadHash?: string): string {
   const exp = Math.floor(Date.now() / 1000) + ttlSec;
-  const payload = Buffer.from(JSON.stringify({ action, approvalId, exp, jti: crypto.randomUUID() })).toString('base64url');
+  const claims: Record<string, unknown> = { action, approvalId, exp, jti: crypto.randomUUID() };
+  if (payloadHash) claims.payloadHash = payloadHash;
+  const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
   const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
-export function verifyCapabilityToken(token: string, action: string, opts: { consume?: boolean } = {}): { ok: boolean; reason: string; approvalId?: string } {
+
+export function verifyCapabilityToken(
+  token: string,
+  action: string,
+  opts: { consume?: boolean; expectedPayloadHash?: string } = {},
+): { ok: boolean; reason: string; approvalId?: string; payloadHash?: string } {
   const [payload, sig] = String(token || '').split('.');
   if (!payload || !sig) return { ok: false, reason: 'Malformed capability token.' };
   const expected = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
   if (!safeEqual(sig, expected)) return { ok: false, reason: 'Capability token signature invalid.' };
   try {
-    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8'));
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8')) as { action?: string; exp?: number; jti?: string; approvalId?: string; payloadHash?: string };
     if (data.action !== action) return { ok: false, reason: 'Capability token scope mismatch.' };
+    if (opts.expectedPayloadHash && data.payloadHash && data.payloadHash !== opts.expectedPayloadHash) {
+      return { ok: false, reason: 'Capability token payload hash mismatch (tampered request).' };
+    }
     const now = Math.floor(Date.now() / 1000);
-    if (data.exp < now) return { ok: false, reason: 'Capability token expired.' };
-    pruneTokenMaps(now);
+    if (typeof data.exp !== 'number' || data.exp < now) return { ok: false, reason: 'Capability token expired.' };
     const key = typeof data.jti === 'string' && data.jti ? data.jti : `legacy:${crypto.createHash('sha256').update(String(token)).digest('hex')}`;
-    if (revokedJti.has(key)) return { ok: false, reason: 'Capability token revoked by owner.' };
-    if (consumedJti.has(key)) return { ok: false, reason: 'Capability token already used (replay refused).' };
-    if (opts.consume) consumedJti.set(key, typeof data.exp === 'number' ? data.exp : now + 300);
-    return { ok: true, reason: 'Capability token verified.', approvalId: data.approvalId };
+
+    return transactStore((store) => {
+      pruneTokenRecord(store.consumedTokens, now);
+      pruneTokenRecord(store.revokedTokens, now);
+      if (store.revokedTokens[key] !== undefined) {
+        return { ok: false, reason: 'Capability token revoked by owner.' };
+      }
+      if (store.consumedTokens[key] !== undefined) {
+        return { ok: false, reason: 'Capability token already used (replay refused).' };
+      }
+      if (opts.consume) {
+        store.consumedTokens[key] = data.exp!;
+      }
+      return { ok: true, reason: 'Capability token verified.', approvalId: data.approvalId, payloadHash: data.payloadHash };
+    }, { persist: Boolean(opts.consume) });
   } catch { return { ok: false, reason: 'Capability token payload unreadable.' }; }
 }
-/** Owner revocation: signature must be valid; the jti is then rejected everywhere until exp. */
+
+/** Owner revocation: signature must be valid; the jti is persisted atomically under lock and rejected across restarts until exp. */
 export function revokeCapabilityToken(token: string): { ok: boolean; reason: string } {
   const [payload, sig] = String(token || '').split('.');
   if (!payload || !sig) return { ok: false, reason: 'Malformed capability token.' };
   const expected = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
   if (!safeEqual(sig, expected)) return { ok: false, reason: 'Capability token signature invalid.' };
   try {
-    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8'));
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8')) as { exp?: number; jti?: string };
+    const now = Math.floor(Date.now() / 1000);
     const key = typeof data.jti === 'string' && data.jti ? data.jti : `legacy:${crypto.createHash('sha256').update(String(token)).digest('hex')}`;
-    revokedJti.set(key, typeof data.exp === 'number' ? data.exp : Math.floor(Date.now() / 1000) + 300);
-    return { ok: true, reason: 'Capability token revoked.' };
+    transactStore((store) => {
+      pruneTokenRecord(store.revokedTokens, now);
+      store.revokedTokens[key] = typeof data.exp === 'number' ? data.exp : now + 300;
+    });
+    return { ok: true, reason: 'Capability token revoked (persisted under lock).' };
   } catch { return { ok: false, reason: 'Capability token payload unreadable.' }; }
+}
+
+export function tokenPersistenceStats() {
+  const now = Math.floor(Date.now() / 1000);
+  const store = getStore();
+  let needsPrune = false;
+  for (const exp of Object.values(store.consumedTokens)) { if (exp < now) { needsPrune = true; break; } }
+  if (!needsPrune) {
+    for (const exp of Object.values(store.revokedTokens)) { if (exp < now) { needsPrune = true; break; } }
+  }
+  const snap = transactStore((s) => {
+    pruneTokenRecord(s.consumedTokens, now);
+    pruneTokenRecord(s.revokedTokens, now);
+    return {
+      consumedCount: Object.keys(s.consumedTokens).length,
+      revokedCount: Object.keys(s.revokedTokens).length,
+    };
+  }, { persist: needsPrune });
+  return { persisted: true, ...snap };
+}
+
+/** Emergency Kill Switch (Anti-Rogue Agent Self-Protection). */
+export function getKillSwitchState() {
+  return { ...getStore().killSwitch };
+}
+export function isKillSwitchActive(): boolean {
+  return Boolean(getStore().killSwitch.active);
+}
+export function activateKillSwitch(identity: BrahmaIdentity, reason: string): { ok: boolean; state: ReturnType<typeof getKillSwitchState>; error?: string } {
+  if (identity.role !== 'owner') {
+    audit(identity.id, identity.role, 'killswitch:activate', 'denied', 'Only owner can activate emergency kill switch.');
+    return { ok: false, state: getKillSwitchState(), error: 'Owner role required.' };
+  }
+  const state = transactStore((store) => {
+    store.killSwitch = {
+      active: true,
+      reason: redactSecrets(String(reason || 'Emergency stop activated by owner.')).slice(0, 300),
+      activatedAt: new Date().toISOString(),
+      activatedBy: identity.id,
+    };
+    return { ...store.killSwitch };
+  });
+  audit(identity.id, identity.role, 'killswitch:activate', 'blocked', state.reason);
+  return { ok: true, state };
+}
+export function deactivateKillSwitch(identity: BrahmaIdentity, note = 'Owner resumed operations'): { ok: boolean; state: ReturnType<typeof getKillSwitchState>; error?: string } {
+  if (identity.role !== 'owner') {
+    audit(identity.id, identity.role, 'killswitch:deactivate', 'denied', 'Only owner can clear emergency kill switch.');
+    return { ok: false, state: getKillSwitchState(), error: 'Owner role required.' };
+  }
+  const state = transactStore((store) => {
+    store.killSwitch = { active: false, reason: redactSecrets(String(note)).slice(0, 200) };
+    return { ...store.killSwitch };
+  });
+  audit(identity.id, identity.role, 'killswitch:deactivate', 'allowed', state.reason);
+  return { ok: true, state };
+}
+
+/** Agent Quarantine — isolated per-agent suspension enforced at orchestrator, task runner, and A2A bus. */
+export function quarantineAgent(identity: BrahmaIdentity, agentId: string, reason: string): { ok: boolean; error?: string } {
+  if (identity.role !== 'owner') return { ok: false, error: 'Only owner can quarantine agents.' };
+  const cleanId = String(agentId || '').trim().toLowerCase().slice(0, 48);
+  if (!cleanId) return { ok: false, error: 'agentId required.' };
+  const cleanReason = redactSecrets(String(reason || 'Quarantined by owner.')).slice(0, 240);
+  transactStore((store) => {
+    store.quarantinedAgents[cleanId] = { reason: cleanReason, at: new Date().toISOString(), by: identity.id };
+  });
+  audit(identity.id, identity.role, `agent:quarantine:${cleanId}`, 'blocked', cleanReason);
+  return { ok: true };
+}
+export function unquarantineAgent(identity: BrahmaIdentity, agentId: string): { ok: boolean; error?: string } {
+  if (identity.role !== 'owner') return { ok: false, error: 'Only owner can release quarantined agents.' };
+  const cleanId = String(agentId || '').trim().toLowerCase().slice(0, 48);
+  const removed = transactStore((store) => {
+    if (!store.quarantinedAgents[cleanId]) return false;
+    delete store.quarantinedAgents[cleanId];
+    return true;
+  });
+  if (!removed) return { ok: false, error: 'Agent is not quarantined.' };
+  audit(identity.id, identity.role, `agent:unquarantine:${cleanId}`, 'allowed', 'Released from quarantine by owner.');
+  return { ok: true };
+}
+export function isAgentQuarantined(agentId: string): boolean {
+  return Boolean(getStore().quarantinedAgents[String(agentId || '').trim().toLowerCase()]);
+}
+export function listQuarantinedAgents() {
+  return { ...getStore().quarantinedAgents };
 }
 
 /**
@@ -123,7 +239,7 @@ export function scanPromptInjection(text: string): { blocked: boolean; findings:
 }
 
 /** Secret redaction — applied before audit/log/UI. Keys never reach frontend/logs. */
-const SECRET_RE = /(AIza[0-9A-Za-z\-_]{20,}|sk-[0-9A-Za-z]{16,}|ghp_[0-9A-Za-z]{20,}|glpat-[0-9A-Za-z\-_]{10,}|Bearer\s+[A-Za-z0-9\-_.]{16,}|(api[_-]?key|secret|password|token)\s*[:=]\s*\S+)/gi;
+const SECRET_RE = /(AIza[0-9A-Za-z\-_]{20,}|sk-[0-9A-Za-z\-_]{16,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|glpat-[0-9A-Za-z\-_]{10,}|xox[baprs]-[0-9A-Za-z\-]{10,}|Bearer\s+[A-Za-z0-9\-_.]{16,}|(api[_-]?key|secret|password|token)\s*[:=]\s*\S+)/gi;
 export function redactSecrets(input: string): string {
   return String(input).replace(SECRET_RE, '[REDACTED]');
 }

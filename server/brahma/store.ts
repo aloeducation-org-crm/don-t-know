@@ -9,10 +9,169 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import type { ApprovalRequest } from './types.ts';
 
 export const DATA_DIR = process.env.ALO_DATA_DIR || path.join(process.cwd(), 'data');
 const FILE = path.join(DATA_DIR, 'brahma-store.json');
+const LAST_GOOD_FILE = path.join(DATA_DIR, 'brahma-store.last-good.json');
+const LOCK_FILE = `${FILE}.lock`;
 export const STORE_VERSION = 2;
+
+export interface StoreHealth {
+  status: 'ok' | 'recovered-from-backup' | 'corrupt-halted';
+  recoveredFrom?: string;
+  corruptArchive?: string;
+  lastError?: string;
+  lastCommittedAt?: string;
+  file: string;
+}
+
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+function sleepSync(ms: number): void {
+  Atomics.wait(SLEEP_BUF, 0, 0, ms);
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
+}
+
+/**
+ * Cross-process exclusive advisory lock using atomic O_CREAT|O_EXCL (`wx`).
+ * Recovers stale locks only when the owning PID is dead or age exceeds staleMs.
+ */
+export function withFileLock<T>(lockPath: string, fn: () => T, opts: { timeoutMs?: number; staleMs?: number } = {}): T {
+  const timeoutMs = opts.timeoutMs ?? 5000;
+  const staleMs = opts.staleMs ?? 30_000;
+  const deadline = Date.now() + timeoutMs;
+  const dir = path.dirname(lockPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const token = crypto.randomBytes(8).toString('hex');
+  const payload = `${process.pid}:${Date.now()}:${token}`;
+  const tmpLock = `${lockPath}.tmp-${process.pid}-${token}`;
+  let useLink = true;
+  let acquired = false;
+
+  const tryAcquire = (): boolean => {
+    if (useLink) {
+      try {
+        const fd = fs.openSync(tmpLock, 'wx', 0o600);
+        try {
+          fs.writeSync(fd, payload);
+          fs.fsyncSync(fd);
+        } finally {
+          fs.closeSync(fd);
+        }
+        try {
+          fs.linkSync(tmpLock, lockPath);
+          return true;
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException).code;
+          if (code === 'EEXIST') return false;
+          if (code === 'ENOSYS' || code === 'EXDEV' || code === 'EPERM') {
+            useLink = false;
+          } else {
+            throw e;
+          }
+        } finally {
+          try { fs.unlinkSync(tmpLock); } catch { /* ignore */ }
+        }
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === 'EEXIST') {
+          try { fs.unlinkSync(tmpLock); } catch { /* ignore */ }
+          return false;
+        }
+        throw e;
+      }
+    }
+    try {
+      const fd = fs.openSync(lockPath, 'wx', 0o600);
+      try {
+        fs.writeSync(fd, payload);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
+      throw e;
+    }
+  };
+
+  while (!acquired) {
+    acquired = tryAcquire();
+    if (acquired) break;
+    try {
+      const st = fs.statSync(lockPath);
+      const raw = fs.readFileSync(lockPath, 'utf-8').trim();
+      const [pidStr, tsStr, lockTok] = raw.split(':');
+      const ownerPid = Number(pidStr);
+      const parsedTs = Number(tsStr);
+      const age = parsedTs > 0 ? Date.now() - parsedTs : Date.now() - st.mtimeMs;
+      const deadOwner = ownerPid > 0 && !isPidAlive(ownerPid);
+      const expired = age > staleMs;
+      if (deadOwner || expired) {
+        // Re-check before unlinking to minimize ABA race against a brand-new owner.
+        const confirm = fs.readFileSync(lockPath, 'utf-8').trim();
+        const [, , confirmTok] = confirm.split(':');
+        if (confirm === raw && (lockTok === undefined || confirmTok === lockTok)) {
+          fs.unlinkSync(lockPath);
+          continue;
+        }
+      }
+    } catch { /* lock released concurrently — retry */ }
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out acquiring exclusive lock '${path.basename(lockPath)}' after ${timeoutMs}ms.`);
+    }
+    sleepSync(8 + Math.floor(Math.random() * 12));
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      const cur = fs.readFileSync(lockPath, 'utf-8').trim();
+      if (cur.endsWith(`:${token}`)) fs.unlinkSync(lockPath);
+    } catch { /* already gone */ }
+  }
+}
+
+function fsyncDirBestEffort(dir: string): void {
+  try {
+    const fd = fs.openSync(dir, 'r');
+    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  } catch { /* platforms that disallow dir fsync */ }
+}
+
+function atomicWriteJson(target: string, obj: unknown): void {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const tmp = `${target}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  const content = JSON.stringify(obj, null, 2);
+  const fd = fs.openSync(tmp, 'w', 0o600);
+  try {
+    fs.writeFileSync(fd, content, 'utf-8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, target);
+  fsyncDirBestEffort(path.dirname(target));
+}
+
+function cleanupOrphanedTemps(): void {
+  try {
+    const now = Date.now();
+    for (const name of fs.readdirSync(DATA_DIR)) {
+      if (!name.startsWith('brahma-store.json.tmp-')) continue;
+      const p = path.join(DATA_DIR, name);
+      try {
+        const st = fs.statSync(p);
+        if (now - st.mtimeMs > 60_000) fs.unlinkSync(p);
+      } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+}
 
 export interface ConversationMsg { ts: string; role: 'owner' | 'assistant' | 'system'; text: string }
 export interface Conversation { id: string; title: string; lang: 'bn-BD' | 'en-US'; messages: ConversationMsg[]; createdAt: string; updatedAt: string }
@@ -56,6 +215,90 @@ export interface IngestionJob {
   createdAt: string; updatedAt: string; startedAt?: string; finishedAt?: string;
 }
 
+export interface KillSwitchState {
+  active: boolean;
+  reason: string;
+  activatedAt?: string;
+  activatedBy?: string;
+}
+
+export interface QuarantinedAgentRecord {
+  reason: string;
+  at: string;
+  by: string;
+}
+
+export interface McpToolDef {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  permissionLevel: 'read' | 'write' | 'admin';
+}
+
+export interface McpServerRecord {
+  id: string;
+  name: string;
+  endpoint: string;
+  version: string;
+  source: string;
+  status: 'approved' | 'pending-approval' | 'revoked' | 'quarantined';
+  allowedScopes: string[];
+  tools: McpToolDef[];
+  manifestHash: string;
+  registeredBy: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  lastVerifiedAt?: string;
+  poisonFindings: string[];
+  createdAt: string;
+}
+
+export interface A2aMessageRecord {
+  id: string;
+  nonce: string;
+  fromAgent: string;
+  toAgent: string;
+  task: string;
+  scopes: string[];
+  status: 'accepted' | 'rejected' | 'cancelled' | 'completed';
+  signature: string;
+  expiresAt: number;
+  reason: string;
+  createdAt: string;
+}
+
+export interface BrowserSessionRecord {
+  id: string;
+  ownerId: string;
+  status: 'active' | 'terminated';
+  allowedDomains: string[];
+  pagesVisited: number;
+  maxPages: number;
+  downloadPolicy: 'deny-executables';
+  storagePartition: string;
+  expiresAt: string;
+  createdAt: string;
+  terminatedAt?: string;
+  logs: Array<{ ts: string; action: string; target: string; decision: string; detail: string }>;
+}
+
+export interface VerificationCheckResult {
+  id: string;
+  name: string;
+  category: string;
+  status: 'PASS' | 'FAIL';
+  evidence: string;
+}
+
+export interface VerificationReport {
+  id: string;
+  ts: string;
+  triggeredBy: string;
+  passed: number;
+  failed: number;
+  checks: VerificationCheckResult[];
+}
+
 export interface BrahmaStore {
   version: number;
   conversations: Conversation[];
@@ -76,20 +319,102 @@ export interface BrahmaStore {
   remediationLog: RemediationLogEntry[];
   ragChunks: RagChunk[];
   ingestionJobs: IngestionJob[];
+  consumedTokens: Record<string, number>;
+  revokedTokens: Record<string, number>;
+  killSwitch: KillSwitchState;
+  quarantinedAgents: Record<string, QuarantinedAgentRecord>;
+  mcpServers: McpServerRecord[];
+  a2aNonces: Record<string, number>;
+  a2aMessages: A2aMessageRecord[];
+  browserSessions: BrowserSessionRecord[];
+  independentVerifications: VerificationReport[];
+  approvals: ApprovalRequest[];
+  educationStudents: Array<{
+    id: string; name: string; targetCountry: string; targetLevel: string; targetIntake: string;
+    preferredProgram: string; englishScore: string; gpa: string; budgetUsd: number | null;
+    stage: 'lead' | 'counseling' | 'docs-pending' | 'applied' | 'offer' | 'visa' | 'enrolled';
+    checklist: Array<{ id: string; label: string; done: boolean }>;
+    notes: string; createdAt: string; updatedAt: string;
+  }>;
+  customAgents: Array<{
+    id: string; name: string; role: string;
+    memoryScope: 'personal' | 'project' | 'operational' | 'knowledge';
+    allowedTools: string[]; personality: string; scheduleHint: string;
+    status: 'active' | 'paused'; createdBy: string; createdAt: string;
+  }>;
+  workflowTemplates: Array<{
+    id: string; name: string; pillar: string; trigger: 'manual' | 'schedule' | 'event';
+    steps: string[]; requiresApproval: boolean; runCount: number; lastRunAt?: string; createdAt: string;
+  }>;
 }
 
 function empty(): BrahmaStore {
-  return { version: STORE_VERSION, conversations: [], agentTasks: [], devices: [], serverReports: [], customerSessions: [], customerKb: [], backups: [], providerUsage: [], agentConfigs: {}, incidents: [], workspaces: [], selfEditProposals: [], privilegeRequests: [], evolutionRuns: [], knowledgeItems: [], remediationLog: [], ragChunks: [], ingestionJobs: [] };
+  return {
+    version: STORE_VERSION, conversations: [], agentTasks: [], devices: [], serverReports: [],
+    customerSessions: [], customerKb: [], backups: [], providerUsage: [], agentConfigs: {},
+    incidents: [], workspaces: [], selfEditProposals: [], privilegeRequests: [], evolutionRuns: [],
+    knowledgeItems: [], remediationLog: [], ragChunks: [], ingestionJobs: [],
+    consumedTokens: {}, revokedTokens: {},
+    killSwitch: { active: false, reason: '' },
+    quarantinedAgents: {},
+    mcpServers: [], a2aNonces: {}, a2aMessages: [], browserSessions: [], independentVerifications: [],
+    approvals: [], educationStudents: [], customAgents: [], workflowTemplates: [],
+  };
 }
 
+function isValidStoreShape(raw: unknown): raw is Record<string, unknown> {
+  return Boolean(raw && typeof raw === 'object' && !Array.isArray(raw));
+}
+
+let storeHealth: StoreHealth = { status: 'ok', file: FILE };
 let data: BrahmaStore = empty();
-try {
+
+function loadStoreFromDisk(strictProduction: boolean): BrahmaStore {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (fs.existsSync(FILE)) {
+  cleanupOrphanedTemps();
+  if (!fs.existsSync(FILE)) return empty();
+  try {
     const parsed = JSON.parse(fs.readFileSync(FILE, 'utf-8'));
-    data = migrate(parsed);
+    if (!isValidStoreShape(parsed)) throw new Error('Root store JSON is not an object.');
+    storeHealth = { ...storeHealth, status: 'ok', file: FILE };
+    return migrate(parsed);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    const archiveName = `brahma-store.corrupt-${Date.now()}.json`;
+    const archivePath = path.join(DATA_DIR, archiveName);
+    try { fs.copyFileSync(FILE, archivePath); } catch { /* best-effort preservation */ }
+    // Attempt validated recovery from last-good committed snapshot
+    if (fs.existsSync(LAST_GOOD_FILE)) {
+      try {
+        const bak = JSON.parse(fs.readFileSync(LAST_GOOD_FILE, 'utf-8'));
+        if (!isValidStoreShape(bak)) throw new Error('Backup JSON invalid.');
+        const recovered = migrate(bak);
+        storeHealth = {
+          status: 'recovered-from-backup',
+          recoveredFrom: LAST_GOOD_FILE,
+          corruptArchive: archivePath,
+          lastError: reason,
+          file: FILE,
+        };
+        atomicWriteJson(FILE, recovered);
+        return recovered;
+      } catch { /* fall through to fail-closed */ }
+    }
+    storeHealth = {
+      status: 'corrupt-halted',
+      corruptArchive: archivePath,
+      lastError: reason,
+      file: FILE,
+    };
+    if (strictProduction && process.env.NODE_ENV === 'production') {
+      throw new Error(`FATAL: brahma-store.json is corrupted (${reason}) and no valid recovery backup exists. Preserved at ${archivePath}. Refusing to start with empty production state.`);
+    }
+    console.error(`[BRAHMA STORE] Corruption detected (${reason}). Corrupt copy preserved at ${archivePath}. No valid last-good backup available.`);
+    return empty();
   }
-} catch { data = empty(); }
+}
+
+data = loadStoreFromDisk(true);
 
 /** v1 (Phase-1-only files) -> v2 unified store. Idempotent, non-destructive. */
 export function migrate(raw: unknown): BrahmaStore {
@@ -116,24 +441,87 @@ export function migrate(raw: unknown): BrahmaStore {
     remediationLog: Array.isArray(r.remediationLog) ? r.remediationLog : [],
     ragChunks: Array.isArray(r.ragChunks) ? r.ragChunks : [],
     ingestionJobs: Array.isArray(r.ingestionJobs) ? r.ingestionJobs : [],
+    consumedTokens: r.consumedTokens && typeof r.consumedTokens === 'object' ? r.consumedTokens : {},
+    revokedTokens: r.revokedTokens && typeof r.revokedTokens === 'object' ? r.revokedTokens : {},
+    killSwitch: r.killSwitch && typeof r.killSwitch === 'object' && typeof r.killSwitch.active === 'boolean' ? r.killSwitch : { active: false, reason: '' },
+    quarantinedAgents: r.quarantinedAgents && typeof r.quarantinedAgents === 'object' ? r.quarantinedAgents : {},
+    mcpServers: Array.isArray(r.mcpServers) ? r.mcpServers : [],
+    a2aNonces: r.a2aNonces && typeof r.a2aNonces === 'object' ? r.a2aNonces : {},
+    a2aMessages: Array.isArray(r.a2aMessages) ? r.a2aMessages : [],
+    browserSessions: Array.isArray(r.browserSessions) ? r.browserSessions : [],
+    independentVerifications: Array.isArray(r.independentVerifications) ? r.independentVerifications : [],
+    approvals: Array.isArray(r.approvals) ? r.approvals : [],
+    educationStudents: Array.isArray(r.educationStudents) ? r.educationStudents : [],
+    customAgents: Array.isArray(r.customAgents) ? r.customAgents : [],
+    workflowTemplates: Array.isArray(r.workflowTemplates) ? r.workflowTemplates : [],
     agentConfigs: r.agentConfigs && typeof r.agentConfigs === 'object' ? r.agentConfigs : {},
   };
 }
 
 let dirty = false;
-export function saveStore(): void {
+function reloadLatestFromDiskUnlocked(): void {
+  if (!fs.existsSync(FILE)) return;
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    const tmp = `${FILE}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf-8');
-    fs.renameSync(tmp, FILE);
-    dirty = false;
-  } catch { /* ephemeral fallback: memory-only */ }
+    const parsed = JSON.parse(fs.readFileSync(FILE, 'utf-8'));
+    if (isValidStoreShape(parsed)) data = migrate(parsed);
+  } catch (err) {
+    throw new Error(`Refusing store transaction over corrupt disk file: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
+
+/**
+ * Atomic, cross-process locked read-modify-write transaction.
+ * Reloads latest committed disk state under lock so concurrent processes never overwrite each other.
+ */
+export function transactStore<T>(fn: (s: BrahmaStore) => T, opts: { persist?: boolean } = {}): T {
+  const persist = opts.persist !== false;
+  return withFileLock(LOCK_FILE, () => {
+    reloadLatestFromDiskUnlocked();
+    const res = fn(data);
+    if (persist) {
+      atomicWriteJson(FILE, data);
+      atomicWriteJson(LAST_GOOD_FILE, data);
+      dirty = false;
+      storeHealth = { ...storeHealth, status: storeHealth.status === 'corrupt-halted' ? 'ok' : storeHealth.status, lastCommittedAt: new Date().toISOString() };
+    }
+    return res;
+  });
+}
+
+export function saveStore(): void {
+  withFileLock(LOCK_FILE, () => {
+    atomicWriteJson(FILE, data);
+    atomicWriteJson(LAST_GOOD_FILE, data);
+    dirty = false;
+    storeHealth = { ...storeHealth, lastCommittedAt: new Date().toISOString() };
+  });
+}
+
+export function reloadStore(): BrahmaStore {
+  return withFileLock(LOCK_FILE, () => {
+    data = loadStoreFromDisk(true);
+    return data;
+  });
+}
+
+export function getStoreHealth(): StoreHealth { return { ...storeHealth }; }
 export function getStore(): BrahmaStore { return data; }
-export function touch(): void { dirty = true; saveStore(); }
+export function touch(): void {
+  dirty = true;
+  try { saveStore(); } catch (e) {
+    console.error('[BRAHMA STORE] Persist failed:', e instanceof Error ? e.message : String(e));
+  }
+}
 export function storeStats() {
-  return { version: data.version, file: FILE, dirty, conversations: data.conversations.length, agentTasks: data.agentTasks.length, devices: data.devices.length, customerSessions: data.customerSessions.length, backups: data.backups.length, providerUsage: data.providerUsage.length };
+  return {
+    version: data.version, file: FILE, dirty, health: storeHealth.status,
+    conversations: data.conversations.length, agentTasks: data.agentTasks.length,
+    devices: data.devices.length, customerSessions: data.customerSessions.length,
+    backups: data.backups.length, providerUsage: data.providerUsage.length,
+    approvals: data.approvals.length,
+    consumedTokens: Object.keys(data.consumedTokens).length,
+    revokedTokens: Object.keys(data.revokedTokens).length,
+  };
 }
 export const newId = (prefix: string) => `${prefix}-${crypto.randomBytes(4).toString('hex')}`;
 export const sha256 = (s: string) => crypto.createHash('sha256').update(s).digest('hex');

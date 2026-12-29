@@ -10,6 +10,7 @@ import { AGENTS } from './catalog.ts';
 import { executeCommand } from './orchestrator.ts';
 import { getHealthSnapshot } from './health.ts';
 import { audit } from './audit.ts';
+import { isAgentQuarantined, isKillSwitchActive } from './securityGateway.ts';
 import type { BrahmaIdentity } from './types.ts';
 
 export function listAgentTasks(): AgentTask[] { return getStore().agentTasks; }
@@ -39,6 +40,8 @@ function executeTaskRecord(identity: BrahmaIdentity, agentId: string, task: Agen
 }
 
 function newTask(agentId: string, title: string): AgentTask | { error: string } {
+  if (isKillSwitchActive()) return { error: 'Emergency kill switch is active — all agent execution is halted.' };
+  if (isAgentQuarantined(agentId)) return { error: `Agent '${agentId}' is quarantined by owner.` };
   const agent = AGENTS.find((a) => a.id === agentId);
   if (!agent) return { error: `Unknown agent '${agentId}'.` };
   if (agentConfig(agentId).enabled === false) return { error: `Agent '${agentId}' is disabled by owner config.` };

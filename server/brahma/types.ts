@@ -131,6 +131,8 @@ export type BrahmaMemory = {
   updatedAt: string;
   expiresAt?: string;
   verified: boolean;
+  version?: number;
+  history?: Array<{ ts: string; value: string }>;
 };
 
 export type SkillManifest = {

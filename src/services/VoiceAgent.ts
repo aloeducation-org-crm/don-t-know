@@ -1,3 +1,5 @@
+import { getBrahmaToken } from './BrahmaClient.ts';
+
 export type VoiceStatus = 'idle' | 'listening' | 'executing' | 'speaking' | 'unsupported';
 export type VoiceLang = 'bn-BD' | 'en-US';
 
@@ -22,20 +24,35 @@ function normalizeForDedup(text: string): string {
 }
 
 /** Detects whether a recognized mic phrase is actually echo of ALO AI's own TTS reply. */
-function looksLikeSelfEcho(heard: string, spoken: string): boolean {
+function looksLikeSelfEcho(heard: string, recentSpoken: string[]): boolean {
   const h = normalizeForDedup(heard);
-  const s = normalizeForDedup(spoken);
-  if (!h || !s || h.length < 4) return false;
-  if (s.includes(h) && h.length >= 6) return true;
-
+  if (!h || h.length < 4) return false;
   const hWords = h.split(' ').filter((w) => w.length >= 2);
-  if (hWords.length < 2) return false;
-  const sSet = new Set(s.split(' '));
-  let overlap = 0;
-  for (const w of hWords) {
-    if (sSet.has(w)) overlap++;
+
+  for (const spoken of recentSpoken) {
+    const s = normalizeForDedup(spoken);
+    if (!s) continue;
+    if (s.includes(h) && h.length >= 5) return true;
+    if (hWords.length >= 2) {
+      const sSet = new Set(s.split(' '));
+      let overlap = 0;
+      for (const w of hWords) {
+        if (sSet.has(w)) overlap++;
+      }
+      if (overlap / hWords.length >= 0.6) return true;
+    }
   }
-  return overlap / hWords.length >= 0.65;
+  return false;
+}
+
+/** Detects duplicate or progressive overlapping final transcripts (common in Chrome bn-BD continuous mode). */
+function isDuplicateOrProgressiveFinal(currentNorm: string, lastNorm: string, elapsedMs: number): boolean {
+  if (!currentNorm || !lastNorm || elapsedMs > 6000) return false;
+  if (currentNorm === lastNorm) return true;
+  if (elapsedMs < 3500 && (currentNorm.startsWith(lastNorm) || lastNorm.startsWith(currentNorm))) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -57,7 +74,9 @@ export class VoiceAgent {
   private isExecuting = false;
   private suppressUntil = 0;
   private restartTimer: number | null = null;
-  private lastSpokenText = '';
+  private networkRetries = 0;
+  private pausedByVisibility = false;
+  private recentSpokenTexts: string[] = [];
   private lastFinalNorm = '';
   private lastFinalAt = 0;
   private processedResults = new Set<string>();
@@ -71,6 +90,21 @@ export class VoiceAgent {
     }
   };
 
+  private readonly handleVisibilityChange = () => {
+    if (typeof document === 'undefined') return;
+    if (document.hidden) {
+      if (this.listeningDesired && !this.isSpeaking && !this.isExecuting) {
+        this.pausedByVisibility = true;
+        this.abortRecognitionSilently();
+      }
+    } else if (this.pausedByVisibility) {
+      this.pausedByVisibility = false;
+      if (this.listeningDesired && !this.isSpeaking && !this.isExecuting) {
+        this.scheduleRestart(450);
+      }
+    }
+  };
+
   constructor(callbacks: VoiceAgentCallbacks, initialLang: VoiceLang = 'bn-BD') {
     this.callbacks = callbacks;
     this.lang = initialLang;
@@ -78,6 +112,9 @@ export class VoiceAgent {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       this.cachedVoices = window.speechSynthesis.getVoices();
       window.speechSynthesis.addEventListener?.('voiceschanged', this.handleVoicesChanged);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
     }
 
     const win = window as unknown as {
@@ -96,12 +133,14 @@ export class VoiceAgent {
 
       rec.onstart = () => {
         this.processedResults.clear();
+        this.networkRetries = 0;
         if (!this.isSpeaking && !this.isExecuting) {
           this.setStatus('listening');
         }
       };
 
       rec.onresult = (event: SpeechRecognitionEvent) => {
+        this.networkRetries = 0;
         // Hard echo guard: ignore anything picked up while speaking, working, or during cooldown
         if (this.isSpeaking || this.isExecuting || Date.now() < this.suppressUntil) {
           return;
@@ -124,22 +163,22 @@ export class VoiceAgent {
         }
 
         const cleanInterim = interim.trim();
-        if (cleanInterim && !looksLikeSelfEcho(cleanInterim, this.lastSpokenText)) {
+        if (cleanInterim && !looksLikeSelfEcho(cleanInterim, this.recentSpokenTexts)) {
           this.callbacks.onTranscript(cleanInterim, false);
         }
 
         const cleanFinal = finalText.trim();
         if (!cleanFinal) return;
 
-        // Drop speaker echo matching what ALO AI just spoke
-        if (looksLikeSelfEcho(cleanFinal, this.lastSpokenText)) {
+        // Drop speaker echo matching any of Zara's last 5 spoken replies
+        if (looksLikeSelfEcho(cleanFinal, this.recentSpokenTexts)) {
           return;
         }
 
-        // Drop duplicate recognition fires within 4 seconds
+        // Drop duplicate or progressive overlapping recognition fires (Chrome bn-BD quirk)
         const norm = normalizeForDedup(cleanFinal);
         const now = Date.now();
-        if (!norm || (norm === this.lastFinalNorm && now - this.lastFinalAt < 4000)) {
+        if (!norm || isDuplicateOrProgressiveFinal(norm, this.lastFinalNorm, now - this.lastFinalAt)) {
           return;
         }
         this.lastFinalNorm = norm;
@@ -168,8 +207,10 @@ export class VoiceAgent {
           return;
         }
         if (event.error === 'network') {
-          if (this.listeningDesired && !this.isSpeaking && !this.isExecuting) {
-            this.scheduleRestart(1200);
+          if (this.listeningDesired && !this.isSpeaking && !this.isExecuting && !this.pausedByVisibility) {
+            const backoffMs = Math.min(10_000, 1200 * Math.pow(2, this.networkRetries));
+            this.networkRetries = Math.min(4, this.networkRetries + 1);
+            this.scheduleRestart(backoffMs);
           }
           return;
         }
@@ -481,7 +522,7 @@ export class VoiceAgent {
 
     const wantBangla = isBanglaText(clean);
     const spoken = clean.slice(0, 240);
-    this.lastSpokenText = spoken;
+    this.recentSpokenTexts = [spoken, ...this.recentSpokenTexts].slice(0, 5);
     this.isSpeaking = true;
     this.abortRecognitionSilently();
     this.stopActiveAudio();
@@ -490,10 +531,10 @@ export class VoiceAgent {
     const finishSpeaking = () => {
       this.activeAudio = null;
       this.isSpeaking = false;
-      this.suppressUntil = Date.now() + 1100;
+      this.suppressUntil = Date.now() + 1400;
       if (this.listeningDesired) {
         this.setStatus('listening');
-        this.scheduleRestart(1150);
+        this.scheduleRestart(1450);
       } else {
         this.setStatus('idle');
       }
@@ -502,9 +543,12 @@ export class VoiceAgent {
     // Try real South Asian female voice from /api/tts (timeout promptly to Web Speech API fallback)
     const controller = new AbortController();
     const abortTimer = window.setTimeout(() => controller.abort(), 4500);
+    const ttsHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+    const authToken = getBrahmaToken();
+    if (authToken) ttsHeaders.Authorization = `Bearer ${authToken}`;
     fetch('/api/tts', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: ttsHeaders,
       body: JSON.stringify({
         text: spoken,
         lang: wantBangla ? 'bn-BD' : 'en-US',
@@ -545,6 +589,9 @@ export class VoiceAgent {
     this.stopActiveAudio();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.removeEventListener?.('voiceschanged', this.handleVoicesChanged);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     }
     this.recognition = null;
   }

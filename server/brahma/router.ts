@@ -14,7 +14,7 @@ import { addMemory, listMemories, deleteMemory, memoryStats } from './memoryEngi
 import { stageSkill, listSkills, promoteSkill, rollbackSkill } from './skillCrucible.ts';
 import { COMPONENTS, checkWiring, pinConflictCheck } from './hardware.ts';
 import { AGENTS, MODULES, SECURITY_LAYERS, ROADMAP, INTEGRATIONS } from './catalog.ts';
-import { getStore, touch, newId, storeStats } from './store.ts';
+import { getStore, getStoreHealth, touch, newId, storeStats } from './store.ts';
 import { providerStatuses, testProvider, routeTask, usageSummary, egressAllowed, type DataClass } from './providers.ts';
 import { issuePairingSecret, checkProof, revokeDevice, collectTelemetry, recordHeartbeat, latestReport, listDevices } from './serverAgent.ts';
 import { githubConfigured, githubTest, githubList, analyzeRepoTree, githubBranches, githubCommits, githubPulls, githubIssues } from './github.ts';
@@ -40,11 +40,32 @@ import { createSpotifyAuthUrl, exchangeSpotifyCode, spotifyConnectionStatus, rev
 import { resticInit, resticBackup, resticSnapshots, resticRestore, resticCheck } from './backup.ts';
 import { deleteWorkspace } from './codingWorkspace.ts';
 import { runtimeReadiness } from './runtimeReadiness.ts';
-import { revokeCapabilityToken } from './securityGateway.ts';
+import { revokeCapabilityToken, activateKillSwitch, deactivateKillSwitch, getKillSwitchState, quarantineAgent, unquarantineAgent, listQuarantinedAgents, tokenPersistenceStats } from './securityGateway.ts';
 import { runReAct, executePlan, exploreCandidates, selfRefineText, selfRefineCode, evolveSkill, recallLessons, proposeSelfEdit, listSelfEditProposals, applySelfEdit, rejectSelfEdit, requestPrivilege, listPrivilegeRequests, executePrivileged, agentCard, evolutionMetrics } from './evolution.ts';
 import { ingestKnowledge, ingestKnowledgeDocument, searchKnowledge, listKnowledge, deleteKnowledgeItem, exportKnowledge, knowledgeStats } from './knowledge.ts';
+import {
+  SAFE_CUSTOM_AGENT_TOOLS,
+  STUDENT_STAGES,
+  addStudent,
+  createCustomAgent,
+  createWorkflow,
+  deleteCustomAgent,
+  deleteStudent,
+  getBrainOverview,
+  listCustomAgents,
+  listStudents,
+  listWorkflows,
+  matchEducationGuidance,
+  toggleStudentChecklist,
+  triggerWorkflow,
+  updateStudentStage,
+} from './brainHub.ts';
 import { hostExecutorSummary } from './hostExecutor.ts';
 import { retrieveRag, ragAnswer, enqueueIngestion, listIngestionJobs, retryIngestionJob, recoverIngestionJobs, reindexEmbeddings, evaluateRetrieval, ragStats, ingestionWorkerStatus, removeDocumentChunks, indexDocument, backfillIndexes } from './rag.ts';
+import { listMcpServers, registerMcpServer, approveMcpServer, revokeMcpServer, verifyMcpManifest, authorizeMcpInvocation } from './mcpPlatform.ts';
+import { listPlatformAgents, listA2aMessages, sendA2aTask, cancelA2aTask } from './a2aBus.ts';
+import { browserRuntimeStatus, listBrowserSessions, createBrowserSession, terminateBrowserSession, requestBrowserAction, validateBrowserUrl } from './browserSessions.ts';
+import { classifyRepoPathTier, runIndependentVerification, listVerificationReports } from './engineeringControls.ts';
 
 function id(req: Request): BrahmaIdentity { return resolveIdentity(req); }
 function denyWrite(identity: BrahmaIdentity, res: Response): boolean {
@@ -52,13 +73,27 @@ function denyWrite(identity: BrahmaIdentity, res: Response): boolean {
   return false;
 }
 
+function denyGuestInTokenMode(identity: BrahmaIdentity, res: Response, label = 'this endpoint'): boolean {
+  if (identity.role === 'guest' && authMode() === 'token') {
+    audit(identity.id, identity.role, 'brahma:read', 'denied', `Unauthenticated guest read blocked for ${label}.`);
+    res.status(401).json({ ok: false, error: `Owner/operator token required for ${label}.` });
+    return true;
+  }
+  return false;
+}
+
 const requestLog: Array<{ ts: string; method: string; path: string; status: number; ms: number }> = [];
 
 export function createBrahmaRouter(): Router {
   const r = Router();
-  // Structured request log (no bodies/secrets) + error ring.
+  // Router-level baseline rate limiting (per IP/identity) + structured request log (no bodies/secrets).
   r.use((req, res, next) => {
     const t0 = Date.now();
+    const key = `global:${String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim()}`;
+    if (rateLimited(key, 240, 60_000)) {
+      res.status(429).json({ ok: false, error: 'Rate limit exceeded.' });
+      return;
+    }
     res.on('finish', () => {
       requestLog.push({ ts: new Date().toISOString(), method: req.method, path: req.baseUrl + req.path, status: res.statusCode, ms: Date.now() - t0 });
       if (requestLog.length > 300) requestLog.shift();
@@ -86,7 +121,7 @@ export function createBrahmaRouter(): Router {
   r.get('/agents', (_req, res) => res.json({ ok: true, agents: AGENTS, note: 'Separate role/tools/memory/limits. One agent never inherits another\'s permissions.' }));
 
   // Execution (Module 05 tracker data)
-  r.get('/executions', (_req, res) => res.json({ ok: true, executions: listExecutions(20) }));
+  r.get('/executions', (req, res) => { const identity = id(req); if (denyGuestInTokenMode(identity, res, 'executions')) return; res.json({ ok: true, executions: listExecutions(20) }); });
   r.post('/execute', (req, res) => {
     const identity = id(req);
     if (rateLimited(identity.id)) { res.status(429).json({ ok: false, error: 'Rate limit exceeded (Layer 18).' }); return; }
@@ -99,7 +134,7 @@ export function createBrahmaRouter(): Router {
   });
 
   // Approvals
-  r.get('/approvals', (req, res) => res.json({ ok: true, approvals: listApprovals(String(req.query.status || '') || undefined) }));
+  r.get('/approvals', (req, res) => { const identity = id(req); if (denyGuestInTokenMode(identity, res, 'approvals')) return; res.json({ ok: true, approvals: listApprovals(String(req.query.status || '') || undefined) }); });
   r.post('/approvals', (req, res) => {
     const identity = id(req); if (denyWrite(identity, res)) return;
     const action = String(req.body?.action || '').trim();
@@ -110,20 +145,23 @@ export function createBrahmaRouter(): Router {
   });
   r.post('/approvals/:id/decide', (req, res) => {
     const identity = id(req);
+    if (rateLimited(`decide:${identity.id}`, 30, 60_000)) { res.status(429).json({ ok: false, error: 'Decision rate limit exceeded.' }); return; }
     const approve = Boolean(req.body?.approve);
     const out = decideApproval(String(req.params.id), identity, approve, String(req.body?.note || ''));
     if (!out.ok) { res.status(403).json({ ok: false, error: out.error }); return; }
-    const capabilityToken = approve && out.request ? issueCapabilityToken(out.request.action, out.request.id) : undefined;
+    const capabilityToken = approve && out.request ? issueCapabilityToken(out.request.action, out.request.id, 300, out.payloadHash) : undefined;
     res.json({ ok: true, approval: out.request, capabilityToken, note: approve ? 'Scoped 5-minute capability token issued. Execution still goes through the gateway.' : undefined });
   });
   r.post('/capability/verify', (req, res) => {
+    const identity = id(req);
+    if (rateLimited(`capverify:${identity.id}`, 60, 60_000)) { res.status(429).json({ ok: false, error: 'Verification rate limit exceeded.' }); return; }
     const out = verifyCapabilityToken(String(req.body?.token || ''), String(req.body?.action || ''));
     res.json({ ...out });
   });
 
   // Audit
-  r.get('/audit', (req, res) => res.json({ ok: true, events: listAudit(Number(req.query.limit || 100)), stats: auditStats(), chain: verifyChain() }));
-  r.get('/audit/verify', (_req, res) => res.json({ ok: true, chain: verifyChain(), stats: auditStats() }));
+  r.get('/audit', (req, res) => { const identity = id(req); if (denyGuestInTokenMode(identity, res, 'audit')) return; res.json({ ok: true, events: listAudit(Number(req.query.limit || 100)), stats: auditStats(), chain: verifyChain() }); });
+  r.get('/audit/verify', (req, res) => { const identity = id(req); if (denyGuestInTokenMode(identity, res, 'audit/verify')) return; res.json({ ok: true, chain: verifyChain(), stats: auditStats() }); });
 
   // Security: injection scan + self-audit (Module 16)
   r.post('/security/scan', (req, res) => {
@@ -147,7 +185,7 @@ export function createBrahmaRouter(): Router {
   });
 
   // Memory (Module 13)
-  r.get('/memory', (req, res) => res.json({ ok: true, memories: listMemories((req.query.type as MemoryType) || undefined, String(req.query.q || '')), stats: memoryStats() }));
+  r.get('/memory', (req, res) => { const identity = id(req); if (denyGuestInTokenMode(identity, res, 'memory')) return; res.json({ ok: true, memories: listMemories((req.query.type as MemoryType) || undefined, String(req.query.q || '')), stats: memoryStats() }); });
   r.post('/memory', (req, res) => {
     const identity = id(req); if (denyWrite(identity, res)) return;
     const value = String(req.body?.value || '').trim();
@@ -228,7 +266,7 @@ export function createBrahmaRouter(): Router {
   });
 
   // ===== Provider Router (Stage 1) =====
-  r.get('/providers', async (_req, res) => res.json({ ok: true, providers: await providerStatuses(), usage: usageSummary(), egress: { cloudAllowedForPrivate: process.env.ALO_ALLOW_CLOUD_EGRESS === '1' } }));
+  r.get('/providers', async (req, res) => { const identity = id(req); if (denyGuestInTokenMode(identity, res, 'providers')) return; res.json({ ok: true, providers: await providerStatuses(), usage: usageSummary(), egress: { cloudAllowedForPrivate: process.env.ALO_ALLOW_CLOUD_EGRESS === '1' } }); });
   r.post('/providers/test', async (req, res) => {
     const identity = id(req); if (denyWrite(identity, res)) return;
     const out = await testProvider(String(req.body?.provider || 'ollama'), String(req.body?.model || ''));
@@ -241,7 +279,7 @@ export function createBrahmaRouter(): Router {
   });
 
   // ===== Agent tasks + supervisor (Stage 3) =====
-  r.get('/agent-tasks', (_req, res) => res.json({ ok: true, tasks: listAgentTasks() }));
+  r.get('/agent-tasks', (req, res) => { const identity = id(req); if (denyGuestInTokenMode(identity, res, 'agent-tasks')) return; res.json({ ok: true, tasks: listAgentTasks() }); });
   r.post('/agent-tasks', (req, res) => {
     const identity = id(req); if (denyWrite(identity, res)) return;
     const out = runAgentTask(identity, String(req.body?.agentId || 'orchestrator'), String(req.body?.title || 'check health status'));
@@ -251,8 +289,8 @@ export function createBrahmaRouter(): Router {
   r.post('/agent-tasks/:id/rollback', (req, res) => { const identity = id(req); if (denyWrite(identity, res)) return; res.json({ ok: rollbackAgentTask(String(req.params.id)) }); });
 
   // ===== Server agent + telemetry (Stage 4) =====
-  r.get('/servers/telemetry', async (_req, res) => res.json({ ok: true, telemetry: await collectTelemetry(), latestAgentReport: latestReport() }));
-  r.get('/servers/devices', (_req, res) => res.json({ ok: true, devices: listDevices() }));
+  r.get('/servers/telemetry', async (req, res) => { const identity = id(req); if (denyGuestInTokenMode(identity, res, 'servers/telemetry')) return; res.json({ ok: true, telemetry: await collectTelemetry(), latestAgentReport: latestReport() }); });
+  r.get('/servers/devices', (req, res) => { const identity = id(req); if (denyGuestInTokenMode(identity, res, 'servers/devices')) return; res.json({ ok: true, devices: listDevices() }); });
   r.post('/servers/pair', (req, res) => {
     const identity = id(req); if (denyWrite(identity, res)) return;
     if (identity.role !== 'owner') { res.status(403).json({ ok: false, error: 'Pairing requires owner.' }); return; }
@@ -319,7 +357,7 @@ export function createBrahmaRouter(): Router {
   });
 
   // ===== Documents (Stage 7) =====
-  r.get('/documents', (_req, res) => res.json({ ok: true, documents: listDocuments() }));
+  r.get('/documents', (req, res) => { const identity = id(req); if (denyGuestInTokenMode(identity, res, 'documents')) return; res.json({ ok: true, documents: listDocuments() }); });
   r.post('/documents/generate', async (req, res) => {
     const identity = id(req); if (denyWrite(identity, res)) return;
     const format = String(req.body?.format || 'md');
@@ -370,7 +408,7 @@ export function createBrahmaRouter(): Router {
   r.get('/integrations/voice-services', async (_req, res) => res.json({ ok: true, services: await voiceServicesStatus(), note: 'Browser STT/TTS fallback is live via VoiceAgent; local faster-whisper/Piper need env URLs on Server A.' }));
 
   // ===== Backup (Stage 12/13) =====
-  r.get('/backup/status', async (_req, res) => res.json({ ok: true, backups: listBackups(), restic: await resticStatus(), store: storeStats() }));
+  r.get('/backup/status', async (req, res) => { const identity = id(req); if (denyGuestInTokenMode(identity, res, 'backup/status')) return; res.json({ ok: true, backups: listBackups(), restic: await resticStatus(), store: storeStats() }); });
   r.post('/backup/snapshot', async (req, res) => {
     const identity = id(req); if (denyWrite(identity, res)) return;
     const rec = await createSnapshot(identity.id);
@@ -387,14 +425,17 @@ export function createBrahmaRouter(): Router {
   // ===== Readiness / version (observability) =====
   r.get('/ready', (_req, res) => {
     const chain = verifyChain();
-    const ready = chain.ok;
-    res.status(ready ? 200 : 503).json({ ok: ready, auditChainOk: chain.ok, store: storeStats(), authMode: authMode(), ts: new Date().toISOString() });
+    const sHealth = getStoreHealth();
+    const ready = chain.ok && sHealth.status !== 'corrupt-halted';
+    res.status(ready ? 200 : 503).json({ ok: ready, auditChainOk: chain.ok, storeHealth: sHealth, store: storeStats(), authMode: authMode(), ts: new Date().toISOString() });
   });
   r.get('/version', (_req, res) => res.json({ ok: true, product: 'ALO BRAHMA', phase: '1 + Stages 1-13 backend', storeVersion: storeStats().version, node: process.version, ts: new Date().toISOString() }));
 
   // ===== Customer chat (ISOLATED — no owner token, no owner data) =====
   r.get('/customer/status', (_req, res) => res.json({ ok: true, isolation: 'separate', stats: customerStats(), policy: 'Public KB only. Owner memory/tools/secrets/servers are unreachable by construction.' }));
   r.post('/customer/chat', async (req, res) => {
+    const ip = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
+    if (rateLimited(`customer:${ip}`, 30, 60_000)) { res.status(429).json({ ok: false, error: 'Customer chat rate limit exceeded.' }); return; }
     const lang = req.body?.lang === 'en-US' ? 'en-US' : 'bn-BD';
     const text = String(req.body?.message || req.body?.text || '').trim();
     if (!text) { res.status(400).json({ ok: false, error: 'message required' }); return; }
@@ -775,7 +816,7 @@ export function createBrahmaRouter(): Router {
     const out = await proposeSelfEdit(identity, { targetPath: String(req.body?.targetPath || ''), content: String(req.body?.content ?? ''), rationale: String(req.body?.rationale || '') });
     res.status(out.ok ? 201 : 400).json({ ok: out.ok, error: out.error, proposal: out.proposal });
   });
-  r.get('/evolution/self-edit/proposals', (req, res) => res.json({ ok: true, proposals: listSelfEditProposals(Number(req.query.limit || 20)) }));
+  r.get('/evolution/self-edit/proposals', (req, res) => { const identity = id(req); if (denyGuestInTokenMode(identity, res, 'self-edit/proposals')) return; res.json({ ok: true, proposals: listSelfEditProposals(Number(req.query.limit || 20)) }); });
   r.post('/evolution/self-edit/:id/apply', async (req, res) => {
     const identity = id(req); if (denyWrite(identity, res)) return;
     const out = await applySelfEdit(identity, String(req.params.id), String(req.body?.capabilityToken || ''));
@@ -792,7 +833,7 @@ export function createBrahmaRouter(): Router {
     const out = requestPrivilege(identity, { action: String(req.body?.action || ''), justification: String(req.body?.justification || ''), ttlSec: req.body?.ttlSec });
     res.status(out.ok ? 201 : 400).json({ ok: out.ok, error: out.error, record: out.record, approvalId: out.approvalId, note: out.ok ? 'Pending owner decision. The AI cannot self-grant; approve in Approvals to receive a single-use capability token.' : undefined });
   });
-  r.get('/privilege/requests', (_req, res) => res.json({ ok: true, requests: listPrivilegeRequests() }));
+  r.get('/privilege/requests', (req, res) => { const identity = id(req); if (denyGuestInTokenMode(identity, res, 'privilege/requests')) return; res.json({ ok: true, requests: listPrivilegeRequests() }); });
   r.post('/privilege/execute', async (req, res) => {
     const identity = id(req); if (denyWrite(identity, res)) return;
     const out = await executePrivileged(identity, { action: String(req.body?.action || ''), capabilityToken: String(req.body?.capabilityToken || ''), args: req.body?.args && typeof req.body.args === 'object' ? req.body.args : {} });
@@ -952,6 +993,237 @@ export function createBrahmaRouter(): Router {
     const out = revokeCapabilityToken(String(req.body?.token || ''));
     audit(identity.id, identity.role, 'security:revoke-capability', out.ok ? 'allowed' : 'failed', out.reason);
     res.status(out.ok ? 200 : 400).json({ ok: out.ok, reason: out.reason });
+  });
+  r.get('/security/token-stats', (req, res) => {
+    const identity = id(req);
+    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required.' }); return; }
+    res.json({ ok: true, ...tokenPersistenceStats() });
+  });
+
+  // ===== Emergency Kill Switch & Agent Quarantine (Anti-Rogue Self-Protection) =====
+  r.get('/security/killswitch', (_req, res) => res.json({ ok: true, state: getKillSwitchState(), quarantined: listQuarantinedAgents() }));
+  r.post('/security/killswitch/activate', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = activateKillSwitch(identity, String(req.body?.reason || 'Emergency stop by owner'));
+    res.status(out.ok ? 200 : 403).json(out);
+  });
+  r.post('/security/killswitch/deactivate', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = deactivateKillSwitch(identity, String(req.body?.note || 'Resumed by owner'));
+    res.status(out.ok ? 200 : 403).json(out);
+  });
+  r.post('/agents/:agentId/quarantine', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = quarantineAgent(identity, String(req.params.agentId), String(req.body?.reason || 'Quarantined by owner'));
+    res.status(out.ok ? 200 : 403).json(out);
+  });
+  r.post('/agents/:agentId/unquarantine', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = unquarantineAgent(identity, String(req.params.agentId));
+    res.status(out.ok ? 200 : 400).json(out);
+  });
+
+  // ===== Secure MCP Platform Registry =====
+  r.get('/mcp/servers', (req, res) => { const identity = id(req); if (denyGuestInTokenMode(identity, res, 'mcp/servers')) return; res.json({ ok: true, servers: listMcpServers() }); });
+  r.post('/mcp/servers', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = registerMcpServer(identity, {
+      id: req.body?.id ? String(req.body.id) : undefined,
+      name: String(req.body?.name || ''),
+      endpoint: String(req.body?.endpoint || ''),
+      version: req.body?.version ? String(req.body.version) : undefined,
+      source: req.body?.source ? String(req.body.source) : undefined,
+      allowedScopes: Array.isArray(req.body?.allowedScopes) ? req.body.allowedScopes.map(String) : undefined,
+      tools: Array.isArray(req.body?.tools) ? req.body.tools : [],
+    });
+    res.status(out.ok ? 201 : 400).json(out);
+  });
+  r.post('/mcp/servers/:id/approve', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = approveMcpServer(identity, String(req.params.id));
+    res.status(out.ok ? 200 : 400).json(out);
+  });
+  r.post('/mcp/servers/:id/revoke', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = revokeMcpServer(identity, String(req.params.id));
+    res.status(out.ok ? 200 : 400).json(out);
+  });
+  r.post('/mcp/servers/:id/verify-manifest', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = verifyMcpManifest(String(req.params.id), Array.isArray(req.body?.tools) ? req.body.tools : [], req.body?.version ? String(req.body.version) : undefined);
+    res.status(out.ok ? 200 : 409).json(out);
+  });
+  r.post('/mcp/servers/:id/authorize', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = authorizeMcpInvocation(String(req.params.id), String(req.body?.toolName || ''), String(req.body?.scope || ''));
+    res.status(out.ok ? 200 : 403).json(out);
+  });
+
+  // ===== 20-Agent Platform Registry & Signed A2A Bus =====
+  r.get('/a2a/agents', (_req, res) => res.json({ ok: true, count: listPlatformAgents().length, agents: listPlatformAgents() }));
+  r.get('/a2a/messages', (req, res) => { const identity = id(req); if (denyGuestInTokenMode(identity, res, 'a2a/messages')) return; res.json({ ok: true, messages: listA2aMessages(Number(req.query.limit || 30)) }); });
+  r.post('/a2a/send', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = sendA2aTask(identity, {
+      fromAgent: String(req.body?.fromAgent || ''),
+      toAgent: String(req.body?.toAgent || ''),
+      task: String(req.body?.task || ''),
+      scopes: Array.isArray(req.body?.scopes) ? req.body.scopes.map(String) : [],
+      ttlSec: req.body?.ttlSec ? Number(req.body.ttlSec) : undefined,
+      nonce: req.body?.nonce ? String(req.body.nonce) : undefined,
+    });
+    res.status(out.ok ? 201 : 403).json(out);
+  });
+  r.post('/a2a/messages/:id/cancel', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = cancelA2aTask(identity, String(req.params.id));
+    res.status(out.ok ? 200 : 404).json(out);
+  });
+
+  // ===== Isolated Browser Session Manager =====
+  r.get('/browser/runtime', (_req, res) => res.json({ ok: true, ...browserRuntimeStatus() }));
+  r.get('/browser/sessions', (req, res) => {
+    const identity = id(req);
+    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required.' }); return; }
+    res.json({ ok: true, sessions: listBrowserSessions() });
+  });
+  r.post('/browser/sessions', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = createBrowserSession(identity, {
+      allowedDomains: Array.isArray(req.body?.allowedDomains) ? req.body.allowedDomains.map(String) : undefined,
+      maxPages: req.body?.maxPages ? Number(req.body.maxPages) : undefined,
+      ttlMin: req.body?.ttlMin ? Number(req.body.ttlMin) : undefined,
+    });
+    res.status(out.ok ? 201 : 400).json(out);
+  });
+  r.post('/browser/sessions/:id/action', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = requestBrowserAction(identity, String(req.params.id), {
+      action: req.body?.action,
+      target: String(req.body?.target || ''),
+      extractedText: req.body?.extractedText ? String(req.body.extractedText) : undefined,
+    });
+    res.status(out.ok ? 200 : out.decision === 'approval-required' ? 403 : 400).json(out);
+  });
+  r.post('/browser/sessions/:id/terminate', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = terminateBrowserSession(identity, String(req.params.id));
+    res.status(out.ok ? 200 : 404).json(out);
+  });
+  r.post('/browser/check-url', (req, res) => {
+    res.json({ ok: true, ...validateBrowserUrl(String(req.body?.url || ''), Array.isArray(req.body?.allowedDomains) ? req.body.allowedDomains.map(String) : []) });
+  });
+
+  // ===== Code Modification Tier Classifier (A–F) & Independent Verification =====
+  r.post('/coding/classify-tier', (req, res) => {
+    res.json({ ok: true, classification: classifyRepoPathTier(String(req.body?.path || '')) });
+  });
+  r.get('/verify/reports', (req, res) => {
+    const identity = id(req);
+    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required.' }); return; }
+    res.json({ ok: true, reports: listVerificationReports(Number(req.query.limit || 10)) });
+  });
+  r.post('/verify/independent', async (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const report = await runIndependentVerification(identity);
+    res.status(report.failed === 0 ? 200 : 500).json({ ok: report.failed === 0, report });
+  });
+
+  // ===== One Server Brain — 16-Pillar Unified Overview =====
+  r.get('/brain/overview', (req, res) => {
+    const identity = id(req);
+    if (denyGuestInTokenMode(identity, res, 'brain/overview')) return;
+    res.json(getBrainOverview());
+  });
+
+  // ===== ALO LABS Education Consultancy Intelligence =====
+  r.get('/education/students', (req, res) => {
+    const identity = id(req);
+    if (denyGuestInTokenMode(identity, res, 'education/students')) return;
+    res.json({ ok: true, stages: STUDENT_STAGES, students: listStudents(req.query.stage ? String(req.query.stage) : undefined) });
+  });
+  r.post('/education/students', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = addStudent(identity, {
+      name: String(req.body?.name || ''),
+      targetCountry: String(req.body?.targetCountry || ''),
+      targetLevel: req.body?.targetLevel ? String(req.body.targetLevel) : undefined,
+      targetIntake: req.body?.targetIntake ? String(req.body.targetIntake) : undefined,
+      preferredProgram: req.body?.preferredProgram ? String(req.body.preferredProgram) : undefined,
+      englishScore: req.body?.englishScore ? String(req.body.englishScore) : undefined,
+      gpa: req.body?.gpa ? String(req.body.gpa) : undefined,
+      budgetUsd: typeof req.body?.budgetUsd === 'number' ? req.body.budgetUsd : req.body?.budgetUsd ? Number(req.body.budgetUsd) : null,
+      notes: req.body?.notes ? String(req.body.notes) : undefined,
+    });
+    res.status(out.ok ? 201 : 400).json(out);
+  });
+  r.patch('/education/students/:id/stage', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = updateStudentStage(identity, String(req.params.id), String(req.body?.stage || ''));
+    res.status(out.ok ? 200 : 400).json(out);
+  });
+  r.post('/education/students/:id/checklist/:itemId/toggle', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = toggleStudentChecklist(identity, String(req.params.id), String(req.params.itemId));
+    res.status(out.ok ? 200 : 404).json(out);
+  });
+  r.delete('/education/students/:id', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = deleteStudent(identity, String(req.params.id));
+    res.status(out.ok ? 200 : 404).json(out);
+  });
+  r.post('/education/guidance', (req, res) => {
+    const identity = id(req);
+    if (denyGuestInTokenMode(identity, res, 'education/guidance')) return;
+    const budget = req.body?.budgetUsd ? Number(req.body.budgetUsd) : null;
+    res.json({ ok: true, guidance: matchEducationGuidance(String(req.body?.country || ''), Number.isFinite(budget as number) ? budget : null) });
+  });
+
+  // ===== Custom AI Agent Builder (Least-Privilege) =====
+  r.get('/agents/custom', (req, res) => {
+    const identity = id(req);
+    if (denyGuestInTokenMode(identity, res, 'agents/custom')) return;
+    res.json({ ok: true, safeTools: SAFE_CUSTOM_AGENT_TOOLS, agents: listCustomAgents() });
+  });
+  r.post('/agents/custom', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = createCustomAgent(identity, {
+      name: String(req.body?.name || ''),
+      role: String(req.body?.role || ''),
+      memoryScope: req.body?.memoryScope ? String(req.body.memoryScope) : undefined,
+      allowedTools: Array.isArray(req.body?.allowedTools) ? req.body.allowedTools.map(String) : undefined,
+      personality: req.body?.personality ? String(req.body.personality) : undefined,
+      scheduleHint: req.body?.scheduleHint ? String(req.body.scheduleHint) : undefined,
+    });
+    res.status(out.ok ? 201 : 400).json(out);
+  });
+  r.delete('/agents/custom/:id', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = deleteCustomAgent(identity, String(req.params.id));
+    res.status(out.ok ? 200 : 404).json(out);
+  });
+
+  // ===== Reusable Workflow Templates (Approval-Gated) =====
+  r.get('/workflows', (req, res) => {
+    const identity = id(req);
+    if (denyGuestInTokenMode(identity, res, 'workflows')) return;
+    res.json({ ok: true, workflows: listWorkflows() });
+  });
+  r.post('/workflows', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = createWorkflow(identity, {
+      name: String(req.body?.name || ''),
+      pillar: req.body?.pillar ? String(req.body.pillar) : undefined,
+      trigger: req.body?.trigger ? String(req.body.trigger) : undefined,
+      steps: Array.isArray(req.body?.steps) ? req.body.steps.map(String) : [],
+      requiresApproval: req.body?.requiresApproval !== false,
+    });
+    res.status(out.ok ? 201 : 400).json(out);
+  });
+  r.post('/workflows/:id/trigger', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = triggerWorkflow(identity, String(req.params.id));
+    res.status(out.ok ? 200 : 400).json(out);
   });
 
   return r;

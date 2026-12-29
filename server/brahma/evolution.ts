@@ -479,7 +479,9 @@ export async function evolveSkill(identity: BrahmaIdentity, input: { name: strin
 // ---------------------------------------------------------------- Self-edit pipeline
 const BANNED_EXACT = new Set([
   'server/brahma/securitygateway.ts', 'server/brahma/policy.ts', 'server/brahma/audit.ts',
-  'server/brahma/approvals.ts', 'server/brahma/types.ts', 'server.ts', 'vite.config.ts', 'package.json',
+  'server/brahma/approvals.ts', 'server/brahma/types.ts', 'server/brahma/mcpplatform.ts',
+  'server/brahma/a2abus.ts', 'server/brahma/browsersessions.ts', 'server/brahma/engineeringcontrols.ts',
+  'server.ts', 'vite.config.ts', 'package.json',
 ]);
 const BANNED_SEGMENTS = ['.git', 'node_modules', 'data'];
 
