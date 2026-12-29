@@ -18,10 +18,14 @@ import type { BrahmaIdentity, BrahmaMemory, MemoryApproval, MemoryCategory, Memo
 import { looksLikeCredential, scanPromptInjection } from './securityGateway.ts';
 import { atomicWriteFileSync, migrateLegacyFile, readJsonFile, restrictFilePermissions, stateFilePath } from './paths.ts';
 import { audit } from './audit.ts';
-import { getStore } from './store.ts';
+import { getStore, withFileLock } from './store.ts';
+
+/** Back-compat alias used by memoryVaultMcp. */
+export const looksLikeSecret = looksLikeCredential;
 
 const LEGACY_FILE = '/tmp/alo-brahma-memory.json';
 const FILE = process.env.BRAHMA_MEMORY_FILE?.trim() || stateFilePath('brahma-memory.json');
+const LOCK_FILE = `${FILE}.lock`;
 const MAX_ITEMS = 500;
 const FRESHNESS_DAYS = 120;
 
@@ -47,6 +51,21 @@ function persist() {
     // Explicit: a failed memory write is logged, not silently swallowed.
     console.error(`[BRAHMA] Memory persist failed (${FILE}): ${e instanceof Error ? e.message : String(e)}`);
   }
+}
+
+function reloadFromDisk() {
+  if (!fs.existsSync(FILE)) return;
+  const read = readJsonFile<BrahmaMemory[]>(FILE);
+  if (read.ok && Array.isArray(read.value)) items = read.value;
+}
+
+function withMemoryLock<T>(fn: () => T, write = false): T {
+  return withFileLock(LOCK_FILE, () => {
+    reloadFromDisk();
+    const res = fn();
+    if (write) persist();
+    return res;
+  });
 }
 
 function prune() {
@@ -147,8 +166,19 @@ export function updateMemory(id: string, value: string): { ok: boolean; item?: B
   const v = value.trim().slice(0, 2000);
   if (!v) return { ok: false, error: 'Value required.' };
   if (looksLikeCredential(v)) return { ok: false, error: 'Refused: value looks like a credential. Secrets belong in the vault/env, not memory.' };
-  item.value = v; item.key = v.slice(0, 42); item.updatedAt = new Date().toISOString(); persist();
-  return { ok: true, item };
+  return withMemoryLock(() => {
+    prune();
+    const item = items.find((m) => m.id === id);
+    if (!item) return { ok: false, error: 'Memory not found.' };
+    const prevVersion = item.version ?? 1;
+    const now = new Date().toISOString();
+    item.history = [...(item.history ?? []), { ts: now, value: item.value, version: prevVersion }].slice(-20);
+    item.version = prevVersion + 1;
+    item.value = v;
+    item.key = v.slice(0, 42);
+    item.updatedAt = now;
+    return { ok: true, item };
+  }, true);
 }
 
 export function setMemoryApproval(id: string, decision: 'approved' | 'rejected', identity: BrahmaIdentity): { ok: boolean; item?: BrahmaMemory; error?: string } {

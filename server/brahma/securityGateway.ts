@@ -11,6 +11,7 @@ import type { BrahmaIdentity, BrahmaRole } from './types.ts';
 import { audit } from './audit.ts';
 import { DurableJsonStore } from './durableState.ts';
 import { stateFilePath } from './paths.ts';
+import { getStore, transactStore } from './store.ts';
 
 const OWNER_TOKEN = process.env.BRAHMA_OWNER_TOKEN || '';
 const OPERATOR_TOKEN = process.env.BRAHMA_OPERATOR_TOKEN || '';
@@ -322,21 +323,24 @@ export function revokeCapabilityToken(token: string): { ok: boolean; reason: str
 
 export function tokenPersistenceStats() {
   const now = Math.floor(Date.now() / 1000);
-  const store = getStore();
-  let needsPrune = false;
-  for (const exp of Object.values(store.consumedTokens)) { if (exp < now) { needsPrune = true; break; } }
-  if (!needsPrune) {
-    for (const exp of Object.values(store.revokedTokens)) { if (exp < now) { needsPrune = true; break; } }
+  const r = capabilityStore.read();
+  if (!r.ok) {
+    return { persisted: false, consumedCount: 0, revokedCount: 0, error: r.error };
   }
-  const snap = transactStore((s) => {
-    pruneTokenRecord(s.consumedTokens, now);
-    pruneTokenRecord(s.revokedTokens, now);
-    return {
-      consumedCount: Object.keys(s.consumedTokens).length,
-      revokedCount: Object.keys(s.revokedTokens).length,
-    };
-  }, { persist: needsPrune });
-  return { persisted: true, ...snap };
+  const hasExpired = Object.values(r.value.consumed).some((exp) => exp < now - CAPABILITY_GRACE_SEC)
+    || Object.values(r.value.revoked).some((exp) => exp < now - CAPABILITY_GRACE_SEC);
+  if (hasExpired) {
+    const pruned = capabilityStore.mutate((s) => {
+      pruneState(s, now);
+      return { consumedCount: Object.keys(s.consumed).length, revokedCount: Object.keys(s.revoked).length };
+    });
+    if (pruned.ok) return { persisted: true, ...pruned.result };
+  }
+  return {
+    persisted: true,
+    consumedCount: Object.keys(r.value.consumed).length,
+    revokedCount: Object.keys(r.value.revoked).length,
+  };
 }
 
 /** Emergency Kill Switch (Anti-Rogue Agent Self-Protection). */

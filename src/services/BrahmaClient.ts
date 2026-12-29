@@ -6,7 +6,8 @@ export interface BrahmaSkill { id: string; manifest: { name: string; version: nu
 export interface BrahmaMemory { id: string; type: string; key: string; value: string; source: string; verified?: boolean }
 
 import { getOwnerToken } from './ownerAuth.ts';
-function token(): string { return getOwnerToken(); }
+let ownerSessionToken = '';
+function token(): string { return ownerSessionToken || getOwnerToken(); }
 function headers(json = false): HeadersInit {
   const h: Record<string, string> = {};
   if (json) h['Content-Type'] = 'application/json';
@@ -33,7 +34,7 @@ async function j<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 export function setBrahmaToken(t: string) { ownerSessionToken = String(t || '').trim(); }
-export function getBrahmaToken(): string { return ownerSessionToken; }
+export function getBrahmaToken(): string { return ownerSessionToken || getOwnerToken(); }
 
 export const brahmaStatus = () => j<BrahmaStatus>('/api/brahma/status', { headers: headers() });
 export const brahmaCatalog = () => j<{ modules: Array<{ n: number; name: string; phase: number; status: string; note: string }>; securityLayers: string[]; roadmap: Array<{ phase: number; name: string; items: string }>; agents: Array<{ id: string; name: string; role: string; tools: string[] }> }>('/api/brahma/catalog');
@@ -133,6 +134,80 @@ export const brahmaRagJobs = () => j<{ ok: boolean; jobs?: Array<{ id: string; k
 export const brahmaRagRetry = (id: string) => j<{ ok: boolean; error?: string; job?: { id: string; status: string } }>(`/api/brahma/rag/jobs/${id}/retry`, { method: 'POST', headers: headers(true), body: '{}' });
 export const brahmaRagEvaluate = (cases: Array<{ query: string; expectedDocIds?: string[]; expectedAny?: boolean }>) => j<{ ok: boolean; precisionAtK?: number; recallAtK?: number; hitRate?: number; avgLatencyMs?: number; evaluated?: number; error?: string }>(`/api/brahma/rag/evaluate`, { method: 'POST', headers: headers(true), body: JSON.stringify({ cases }) });
 
+// --- Pass 3/4/5: Kill Switch, Quarantine, MCP, A2A, Browser, Tier & Independent Verification ---
+export const brahmaTokenStats = () => j<{ ok: boolean; consumedCount: number; revokedCount: number; persisted: boolean }>('/api/brahma/security/token-stats', { headers: headers() });
+export const brahmaKillSwitchState = () => j<{ ok: boolean; state: { active: boolean; reason: string; activatedAt?: string; activatedBy?: string }; quarantined: Record<string, { reason: string; at: string; by: string }> }>('/api/brahma/security/killswitch');
+export const brahmaKillSwitchActivate = (reason: string) => j<{ ok: boolean; state: { active: boolean; reason: string } }>('/api/brahma/security/killswitch/activate', { method: 'POST', headers: headers(true), body: JSON.stringify({ reason }) });
+export const brahmaKillSwitchDeactivate = (note: string) => j<{ ok: boolean; state: { active: boolean; reason: string } }>('/api/brahma/security/killswitch/deactivate', { method: 'POST', headers: headers(true), body: JSON.stringify({ note }) });
+export const brahmaQuarantineAgent = (agentId: string, reason: string) => j<{ ok: boolean; error?: string }>(`/api/brahma/agents/${encodeURIComponent(agentId)}/quarantine`, { method: 'POST', headers: headers(true), body: JSON.stringify({ reason }) });
+export const brahmaUnquarantineAgent = (agentId: string) => j<{ ok: boolean; error?: string }>(`/api/brahma/agents/${encodeURIComponent(agentId)}/unquarantine`, { method: 'POST', headers: headers(true), body: '{}' });
+
+export const brahmaMcpServers = () => j<{ ok: boolean; servers: Array<{ id: string; name: string; version: string; status: string; manifestHash: string; allowedScopes: string[]; poisonFindings: string[] }> }>('/api/brahma/mcp/servers', { headers: headers() });
+export const brahmaMcpRevoke = (id: string) => j<{ ok: boolean; error?: string }>(`/api/brahma/mcp/servers/${encodeURIComponent(id)}/revoke`, { method: 'POST', headers: headers(true), body: '{}' });
+
+export const brahmaPlatformAgents = () => j<{ ok: boolean; count: number; agents: Array<{ id: string; name: string; category: string; trustLevel: string; scopes: string[]; quarantined?: boolean }> }>('/api/brahma/a2a/agents');
+export const brahmaA2aMessages = (limit = 30) => j<{ ok: boolean; messages: Array<{ id: string; fromAgent: string; toAgent: string; task: string; scopes: string[]; status: string; reason: string }> }>(`/api/brahma/a2a/messages?limit=${limit}`, { headers: headers() });
+export const brahmaA2aSend = (fromAgent: string, toAgent: string, task: string, scopes: string[]) => j<{ ok: boolean; message?: { id: string; status: string; reason: string }; error?: string }>('/api/brahma/a2a/send', { method: 'POST', headers: headers(true), body: JSON.stringify({ fromAgent, toAgent, task, scopes }) });
+
+export const brahmaBrowserRuntime = () => j<{ ok: boolean; playwrightInstalled: boolean; mode: string; note: string }>('/api/brahma/browser/runtime');
+export const brahmaBrowserSessions = () => j<{ ok: boolean; sessions: Array<{ id: string; status: string; pagesVisited: number; maxPages: number; allowedDomains: string[] }> }>('/api/brahma/browser/sessions', { headers: headers() });
+export const brahmaBrowserCreate = (allowedDomains: string[]) => j<{ ok: boolean; session?: { id: string; status: string }; error?: string }>('/api/brahma/browser/sessions', { method: 'POST', headers: headers(true), body: JSON.stringify({ allowedDomains }) });
+export const brahmaBrowserCheckUrl = (url: string, allowedDomains: string[]) => j<{ ok: boolean; reason: string }>('/api/brahma/browser/check-url', { method: 'POST', headers: headers(true), body: JSON.stringify({ url, allowedDomains }) });
+
+export const brahmaClassifyTier = (path: string) => j<{ ok: boolean; classification: { path: string; tier: string; autonomousAllowed: boolean; requiresOwnerApproval: boolean; requiresIndependentReview: boolean; rationale: string } }>('/api/brahma/coding/classify-tier', { method: 'POST', headers: headers(true), body: JSON.stringify({ path }) });
+export const brahmaRunIndependentVerify = () => j<{ ok: boolean; report: { id: string; ts: string; passed: number; failed: number; checks: Array<{ id: string; name: string; category: string; status: 'PASS' | 'FAIL'; evidence: string }> } }>('/api/brahma/verify/independent', { method: 'POST', headers: headers(true), body: '{}' });
+
+// --- One Server Brain (16 Pillars), Education Consultancy, Custom Agents & Workflows ---
+export const brahmaBrainOverview = () => j<{
+  ok: boolean;
+  headline: string;
+  counts: { totalPillars: number; live: number; partial: number; approvalGated: number; needsConnection: number };
+  pillars: Array<{ n: number; id: string; icon: string; titleEn: string; titleBn: string; status: string; bonus?: boolean; liveSummary: string; capabilities: string[] }>;
+  liveCounters: { memories: number; conversations: number; approvedMcpServers: number; customAgents: number; educationStudents: number; workflowTemplates: number; pendingApprovals: number; auditEvents: number; auditChainOk: boolean; backups: number; killSwitchActive: boolean };
+}>('/api/brahma/brain/overview', { headers: headers() });
+
+export const brahmaEduStudents = (stage?: string) => j<{
+  ok: boolean;
+  stages: string[];
+  students: Array<{ id: string; name: string; targetCountry: string; targetLevel: string; targetIntake: string; preferredProgram: string; budgetUsd: number | null; stage: string; checklist: Array<{ id: string; label: string; done: boolean }> }>;
+}>(`/api/brahma/education/students${stage ? `?stage=${encodeURIComponent(stage)}` : ''}`, { headers: headers() });
+
+export const brahmaEduAddStudent = (payload: { name: string; targetCountry: string; budgetUsd?: number | null; targetLevel?: string; targetIntake?: string; preferredProgram?: string; englishScore?: string; gpa?: string; notes?: string }) => j<{
+  ok: boolean;
+  student?: { id: string; name: string; targetCountry: string; stage: string; checklist: Array<{ id: string; label: string; done: boolean }> };
+  error?: string;
+}>('/api/brahma/education/students', { method: 'POST', headers: headers(true), body: JSON.stringify(payload) });
+
+export const brahmaEduGuidance = (country: string, budgetUsd?: number | null) => j<{
+  ok: boolean;
+  guidance: { country: string; typicalTuitionUsd: string; englishBenchmark: string; visaTrack: string; scholarshipHints: string[]; budgetNote: string; verificationNote: string };
+}>('/api/brahma/education/guidance', { method: 'POST', headers: headers(true), body: JSON.stringify({ country, budgetUsd }) });
+
+export const brahmaCustomAgents = () => j<{
+  ok: boolean;
+  safeTools: string[];
+  agents: Array<{ id: string; name: string; role: string; memoryScope: string; allowedTools: string[]; status: string }>;
+}>('/api/brahma/agents/custom', { headers: headers() });
+
+export const brahmaCreateCustomAgent = (payload: { name: string; role: string; memoryScope?: string; allowedTools?: string[]; personality?: string; scheduleHint?: string }) => j<{
+  ok: boolean;
+  agent?: { id: string; name: string; role: string; allowedTools: string[] };
+  rejectedTools?: string[];
+  error?: string;
+}>('/api/brahma/agents/custom', { method: 'POST', headers: headers(true), body: JSON.stringify(payload) });
+
+export const brahmaWorkflows = () => j<{
+  ok: boolean;
+  workflows: Array<{ id: string; name: string; pillar: string; trigger: string; steps: string[]; requiresApproval: boolean; runCount: number; lastRunAt?: string }>;
+}>('/api/brahma/workflows', { headers: headers() });
+
+export const brahmaTriggerWorkflow = (id: string) => j<{
+  ok: boolean;
+  status?: string;
+  approvalId?: string;
+  error?: string;
+}>(`/api/brahma/workflows/${encodeURIComponent(id)}/trigger`, { method: 'POST', headers: headers(true), body: '{}' });
+
 // ===== Dashboard compatibility layer =====
 // The legacy BRAHMA dashboard and voice-command handlers call these names. Each
 // adapter maps onto a live /api/brahma route and returns the honest server result
@@ -166,7 +241,6 @@ export async function verifyOwnerAuth(credential: string): Promise<{ ok: boolean
   const res = await fetch('/api/brahma/status', { headers: { 'x-brahma-token': credential } });
   const data = (await res.json().catch(() => ({}))) as BrahmaStatus;
   if (data.identity?.role === 'owner') {
-    setBrahmaToken(credential);
     return { ok: true, token: credential };
   }
   return { ok: false, error: data.identity?.role ? `Authenticated as ${data.identity.role}; owner required.` : 'Authentication failed.' };

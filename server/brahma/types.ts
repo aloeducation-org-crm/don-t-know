@@ -153,6 +153,9 @@ export type BrahmaMemory = {
   supersededBy?: string;
   /** `until-deleted` (default) or `ttl` (expiresAt set). */
   retention?: 'until-deleted' | 'ttl';
+  /** Optional Pass 5 version counter and prior value history. */
+  version?: number;
+  history?: Array<{ ts: string; value: string; version: number }>;
 };
 
 export type SkillManifest = {

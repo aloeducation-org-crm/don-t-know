@@ -1315,7 +1315,7 @@ export function createBrahmaRouter(): Router {
     res.status(out.ok ? 200 : 404).json(out);
   });
   r.post('/browser/check-url', (req, res) => {
-    res.json({ ok: true, ...validateBrowserUrl(String(req.body?.url || ''), Array.isArray(req.body?.allowedDomains) ? req.body.allowedDomains.map(String) : []) });
+    res.json(validateBrowserUrl(String(req.body?.url || ''), Array.isArray(req.body?.allowedDomains) ? req.body.allowedDomains.map(String) : []));
   });
 
   // ===== Code Modification Tier Classifier (A–F) & Independent Verification =====

@@ -51,7 +51,16 @@ import {
   saveMemory,
 } from './services/ZaraCapabilitiesClient.ts';
 import {
+  brahmaApprovals,
+  brahmaAudit,
+  brahmaExecute,
+  brahmaHardwareCheck,
+  brahmaHealth,
+  brahmaKillSwitchActivate,
+  brahmaRunIndependentVerify,
+  brahmaSetMode,
   brahmaStatus as brahmaStatusForVoice,
+  brahmaTelemetry,
   evaluateSecurityPolicy,
   fetchSecurityOverview,
   fetchServerInventory,

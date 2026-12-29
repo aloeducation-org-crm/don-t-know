@@ -9,13 +9,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type { AuditEvent, BrahmaRole } from './types.ts';
 import { migrateLegacyFile, readTextFile, restrictFilePermissions, stateFilePath } from './paths.ts';
+import { withFileLock } from './store.ts';
 
 const LEGACY_AUDIT_FILE = '/tmp/alo-brahma-audit.jsonl';
 const AUDIT_FILE = process.env.BRAHMA_AUDIT_FILE?.trim() || stateFilePath('brahma-audit.jsonl');
+const AUDIT_LOCK_FILE = `${AUDIT_FILE}.lock`;
 const MAX_IN_MEMORY = 500;
 
 let seq = 0;
 let lastHash = 'GENESIS';
+let fileOffset = 0;
 const buffer: AuditEvent[] = [];
 let corruptLines = 0;
 let failedWrites = 0;
@@ -39,6 +42,9 @@ restrictFilePermissions(AUDIT_FILE);
 if (fs.existsSync(AUDIT_FILE)) {
   const read = readTextFile(AUDIT_FILE);
   if (read.ok) {
+    const rawBuf = fs.readFileSync(AUDIT_FILE);
+    const lastNl = rawBuf.lastIndexOf(0x0a);
+    fileOffset = lastNl >= 0 ? lastNl + 1 : 0;
     const lines = read.text.trim().split('\n').filter(Boolean);
     for (const line of lines.slice(-MAX_IN_MEMORY)) {
       try {
@@ -57,7 +63,6 @@ if (fs.existsSync(AUDIT_FILE)) {
     console.error(`[BRAHMA] Audit file unreadable (${read.error}); continuing from in-memory chain. Corrupt file preserved.`);
   }
 }
-loadInitial();
 
 /**
  * Multi-process safety: before appending, absorb any complete lines other
@@ -157,22 +162,19 @@ export function audit(
       } finally {
         fs.closeSync(fd);
       }
+      restrictFilePermissions(AUDIT_FILE);
       fileOffset += Buffer.byteLength(line);
-    } catch {
-      /* ignore write error on read-only FS */
+    } catch (e) {
+      // Persistence failure is explicit: counted and logged, never silent.
+      failedWrites++;
+      console.error(`[BRAHMA] Audit write failed (${AUDIT_FILE}): ${e instanceof Error ? e.message : String(e)}`);
     }
     return ev;
   };
   try {
-    const line = `${JSON.stringify(ev)}\n`;
-    fs.appendFileSync(AUDIT_FILE, line, 'utf-8');
-    restrictFilePermissions(AUDIT_FILE);
-    fileOffset += Buffer.byteLength(line);
-  } catch (e) {
-    // Persistence failure is explicit: counted and logged, never silent.
-    // The in-memory chain still verifies, but operators can see the failure.
-    failedWrites++;
-    console.error(`[BRAHMA] Audit write failed (${AUDIT_FILE}): ${e instanceof Error ? e.message : String(e)}`);
+    return withFileLock(AUDIT_LOCK_FILE, buildAndWrite);
+  } catch {
+    return buildAndWrite();
   }
 }
 

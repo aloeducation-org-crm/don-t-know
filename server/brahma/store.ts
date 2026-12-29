@@ -376,19 +376,62 @@ export interface BrahmaStore {
 }
 
 function empty(): BrahmaStore {
-  return { version: STORE_VERSION, conversations: [], agentTasks: [], taskStates: [], devices: [], serverReports: [], customerSessions: [], customerKb: [], backups: [], providerUsage: [], agentConfigs: {}, incidents: [], workspaces: [], selfEditProposals: [], privilegeRequests: [], evolutionRuns: [], knowledgeItems: [], remediationLog: [], ragChunks: [], ingestionJobs: [] };
+  return {
+    version: STORE_VERSION,
+    conversations: [],
+    agentTasks: [],
+    taskStates: [],
+    devices: [],
+    serverReports: [],
+    customerSessions: [],
+    customerKb: [],
+    backups: [],
+    providerUsage: [],
+    agentConfigs: {},
+    incidents: [],
+    workspaces: [],
+    selfEditProposals: [],
+    privilegeRequests: [],
+    evolutionRuns: [],
+    knowledgeItems: [],
+    remediationLog: [],
+    ragChunks: [],
+    ingestionJobs: [],
+    consumedTokens: {},
+    revokedTokens: {},
+    killSwitch: { active: false, reason: '' },
+    quarantinedAgents: {},
+    mcpServers: [],
+    a2aNonces: {},
+    a2aMessages: [],
+    browserSessions: [],
+    independentVerifications: [],
+    approvals: [],
+    educationStudents: [],
+    customAgents: [],
+    workflowTemplates: [],
+  };
+}
+
+function isValidStoreShape(raw: unknown): raw is Partial<BrahmaStore> {
+  return raw !== null && typeof raw === 'object' && !Array.isArray(raw);
 }
 
 let storeHealth: StoreHealth = { status: 'ok', file: FILE };
-let data: BrahmaStore = empty();
 /** Set when the on-disk store could not be parsed. The corrupt bytes are
  *  quarantined (never overwritten) and this is surfaced via storeStats(). */
 let loadError: string | null = null;
 let quarantinedTo: string | null = null;
 let lastSaveError: string | null = null;
-try {
+
+function loadInitialStore(strictProduction = true): BrahmaStore {
   ensureDataDir(DATA_DIR);
-  if (fs.existsSync(FILE)) {
+  cleanupOrphanedTemps();
+  if (!fs.existsSync(FILE)) {
+    storeHealth = { status: 'ok', file: FILE };
+    return empty();
+  }
+  try {
     restrictFilePermissions(FILE);
     const parsed = JSON.parse(fs.readFileSync(FILE, 'utf-8'));
     if (!isValidStoreShape(parsed)) throw new Error('Root store JSON is not an object.');
@@ -396,10 +439,17 @@ try {
     return migrate(parsed);
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
+    loadError = reason;
     const archiveName = `brahma-store.corrupt-${Date.now()}.json`;
     const archivePath = path.join(DATA_DIR, archiveName);
-    try { fs.copyFileSync(FILE, archivePath); } catch { /* best-effort preservation */ }
-    // Attempt validated recovery from last-good committed snapshot
+    try {
+      fs.copyFileSync(FILE, archivePath);
+      quarantinedTo = archivePath;
+    } catch {
+      const q = quarantineCorruptFile(FILE);
+      quarantinedTo = q.quarantinedTo ?? null;
+    }
+    // Attempt validated recovery from last-good committed snapshot.
     if (fs.existsSync(LAST_GOOD_FILE)) {
       try {
         const bak = JSON.parse(fs.readFileSync(LAST_GOOD_FILE, 'utf-8'));
@@ -408,7 +458,7 @@ try {
         storeHealth = {
           status: 'recovered-from-backup',
           recoveredFrom: LAST_GOOD_FILE,
-          corruptArchive: archivePath,
+          corruptArchive: quarantinedTo ?? archivePath,
           lastError: reason,
           file: FILE,
         };
@@ -418,23 +468,19 @@ try {
     }
     storeHealth = {
       status: 'corrupt-halted',
-      corruptArchive: archivePath,
+      corruptArchive: quarantinedTo ?? archivePath,
       lastError: reason,
       file: FILE,
     };
     if (strictProduction && process.env.NODE_ENV === 'production') {
-      throw new Error(`FATAL: brahma-store.json is corrupted (${reason}) and no valid recovery backup exists. Preserved at ${archivePath}. Refusing to start with empty production state.`);
+      throw new Error(`FATAL: brahma-store.json is corrupted (${reason}) and no valid recovery backup exists. Preserved at ${quarantinedTo ?? archivePath}. Refusing to start with empty production state.`);
     }
-    console.error(`[BRAHMA STORE] Corruption detected (${reason}). Corrupt copy preserved at ${archivePath}. No valid last-good backup available.`);
+    console.error(`[BRAHMA STORE] Corruption detected (${reason}). Corrupt copy preserved at ${quarantinedTo ?? archivePath}. No valid last-good backup available.`);
     return empty();
   }
-} catch (e) {
-  loadError = e instanceof Error ? e.message : String(e);
-  const q = quarantineCorruptFile(FILE);
-  quarantinedTo = q.quarantinedTo ?? null;
-  console.error(`[BRAHMA] brahma-store.json is unreadable (${loadError}). ${q.ok ? `Preserved as ${q.quarantinedTo}; starting empty.` : `Quarantine failed (${q.error}); starting empty and NOT overwriting the file until restored.`}`);
-  data = empty();
 }
+
+let data: BrahmaStore = loadInitialStore(true);
 
 /** v1 (Phase-1-only files) -> v2 unified store. Idempotent, non-destructive. */
 export function migrate(raw: unknown): BrahmaStore {
@@ -490,15 +536,50 @@ export function saveStore(): boolean {
     return false;
   }
   try {
-    atomicWriteFileSync(FILE, JSON.stringify(data, null, 2));
+    const json = JSON.stringify(data, null, 2);
+    atomicWriteFileSync(FILE, json);
+    try {
+      atomicWriteFileSync(LAST_GOOD_FILE, json);
+    } catch { /* best-effort recovery backup */ }
     dirty = false;
     lastSaveError = null;
+    storeHealth = { ...storeHealth, status: 'ok', lastCommittedAt: new Date().toISOString(), file: FILE };
     return true;
   } catch (e) {
     lastSaveError = e instanceof Error ? e.message : String(e);
     console.error(`[BRAHMA] Store persist FAILED (${FILE}): ${lastSaveError}`);
     return false;
   }
+}
+
+/** Reload the committed store from disk (used for cross-process consistency and tests). */
+export function reloadStore(opts: { strictProduction?: boolean } = {}): BrahmaStore {
+  if (!fs.existsSync(FILE)) {
+    data = empty();
+    storeHealth = { status: 'ok', file: FILE };
+    return data;
+  }
+  data = loadInitialStore(opts.strictProduction ?? true);
+  dirty = false;
+  return data;
+}
+
+/**
+ * Atomic cross-process read-modify-write transaction over brahma-store.json.
+ * Reloads fresh state under the exclusive lock, runs `fn`, and persists atomically.
+ */
+export function transactStore<T>(fn: (store: BrahmaStore) => T, opts: { persist?: boolean } = {}): T {
+  const shouldPersist = opts.persist !== false;
+  return withFileLock(LOCK_FILE, () => {
+    reloadStore({ strictProduction: false });
+    const result = fn(data);
+    if (shouldPersist) {
+      if (!saveStore()) {
+        throw new Error(lastSaveError || 'Failed to persist brahma-store.json.');
+      }
+    }
+    return result;
+  });
 }
 
 export function getStoreHealth(): StoreHealth { return { ...storeHealth }; }

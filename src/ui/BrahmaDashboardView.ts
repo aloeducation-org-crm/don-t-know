@@ -15,6 +15,7 @@ import {
   resolveApprovalRequest,
   runAgentAction,
   sendCustomerChatTest,
+  setBrahmaToken,
   testApiHubConnection,
   updateSystemMode,
   validateHardwareSafety,
@@ -123,6 +124,7 @@ export function renderBrahmaDashboard(
       const res = await verifyOwnerAuth(inp.value);
       if (res.ok && res.token) {
         ownerSessionToken = res.token;
+        setBrahmaToken(res.token);
         inp.value = '';
         onToast('Owner session unlocked (15m HMAC capability token)');
       } else {

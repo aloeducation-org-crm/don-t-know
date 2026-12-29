@@ -542,9 +542,6 @@ export class VoiceAgent {
     // Try real South Asian female voice from /api/tts (timeout promptly to Web Speech API fallback)
     const controller = new AbortController();
     const abortTimer = window.setTimeout(() => controller.abort(), 4500);
-    const ttsHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-    const authToken = getBrahmaToken();
-    if (authToken) ttsHeaders.Authorization = `Bearer ${authToken}`;
     fetch('/api/tts', {
       method: 'POST',
       headers: ownerHeaders({ 'Content-Type': 'application/json' }),

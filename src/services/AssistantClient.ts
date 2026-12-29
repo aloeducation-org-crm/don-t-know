@@ -139,7 +139,7 @@ export async function recordConversationTurn(params: {
   try {
     await fetch('/api/memory-vault/turn', {
       method: 'POST',
-      headers: authHeaders(true),
+      headers: ownerHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         role: params.role,
         text: params.text,

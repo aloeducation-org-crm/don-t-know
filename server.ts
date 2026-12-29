@@ -8,7 +8,7 @@ import { createServer as createViteServer } from 'vite';
 import { createZaraCapabilitiesRouter, getMemoryContextSummary } from './server/zaraCapabilities.ts';
 import { createBrahmaRouter } from './server/brahma/router.ts';
 import { apiErrorHandler } from './server/apiError.ts';
-import { productionAuthGuard, resolveIdentity, scanPromptInjection, tokenSecretStatus } from './server/brahma/securityGateway.ts';
+import { authMode, isKillSwitchActive, productionAuthGuard, redactSecrets, resolveIdentity, scanPromptInjection, tokenSecretStatus } from './server/brahma/securityGateway.ts';
 import { audit } from './server/brahma/audit.ts';
 import { DATA_DIR } from './server/brahma/store.ts';
 import { listMcpServers } from './server/brahma/mcpPlatform.ts';
@@ -320,7 +320,7 @@ app.get('/api/server/health', (_req: Request, res: Response) => {
 });
 
 // Helper: fail closed for unauthenticated guests whenever token auth mode is enabled
-function requireOwnerOrOperator(req: Request, res: Response, label: string): boolean {
+function ensureOwnerOrOperator(req: Request, res: Response, label: string): boolean {
   const identity = resolveIdentity(req);
   if (identity.role === 'guest' && authMode() === 'token') {
     audit(identity.id, identity.role, `auth:${label}`, 'denied', 'Guest blocked in token mode');
@@ -332,7 +332,7 @@ function requireOwnerOrOperator(req: Request, res: Response, label: string): boo
 
 // Real AI Assistant (Gemini Helium + Live Google Search Grounding + Safe MCP Long-Term Memory)
 app.post('/api/assistant', async (req: Request, res: Response) => {
-  if (!requireOwnerOrOperator(req, res, '/api/assistant')) return;
+  if (!ensureOwnerOrOperator(req, res, '/api/assistant')) return;
   const rawPrompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
   const lang = req.body?.lang === 'en-US' ? 'en-US' : 'bn-BD';
   const lockedProjectId = typeof req.body?.lockedProjectId === 'string' ? req.body.lockedProjectId.trim() : '';
@@ -473,7 +473,7 @@ app.post('/api/assistant', async (req: Request, res: Response) => {
 
     const fullText = redactSecrets((interaction.output_text ?? '').trim());
     const sources = extractSources(interaction.steps);
-    const firstParagraph = fullText.split(/\n+/).find((line) => line.trim().length > 0) ?? fullText;
+    const firstParagraph = fullText.split(/\n+/).find((line: string) => line.trim().length > 0) ?? fullText;
     const spokenSummary = firstParagraph
       .replace(/```[\s\S]*?```/g, '')
       .replace(/[*`#]/g, '')
@@ -528,7 +528,7 @@ app.post('/api/assistant', async (req: Request, res: Response) => {
 
 // Safe MCP-gated long-term conversation memory endpoints (stores local action turns + history recall)
 app.get('/api/memory-vault/history', (req: Request, res: Response) => {
-  if (!requireOwnerOrOperator(req, res, '/api/memory-vault/history')) return;
+  if (!ensureOwnerOrOperator(req, res, '/api/memory-vault/history')) return;
   const conversationId = String(req.query.conversationId || DEFAULT_CONVERSATION_ID);
   const limit = Math.max(1, Math.min(80, Number(req.query.limit || 20)));
   const out = mcpGetRecentHistory(conversationId, limit);
@@ -536,7 +536,7 @@ app.get('/api/memory-vault/history', (req: Request, res: Response) => {
 });
 
 app.get('/api/memory-vault/search', (req: Request, res: Response) => {
-  if (!requireOwnerOrOperator(req, res, '/api/memory-vault/search')) return;
+  if (!ensureOwnerOrOperator(req, res, '/api/memory-vault/search')) return;
   const rawType = String(req.query.type || '');
   const type = ['personal', 'project', 'operational', 'knowledge'].includes(rawType) ? (rawType as 'personal' | 'project' | 'operational' | 'knowledge') : undefined;
   const q = String(req.query.q || '');
@@ -545,20 +545,20 @@ app.get('/api/memory-vault/search', (req: Request, res: Response) => {
 });
 
 app.patch('/api/memory-vault/memory/:id', (req: Request, res: Response) => {
-  if (!requireOwnerOrOperator(req, res, '/api/memory-vault/memory')) return;
+  if (!ensureOwnerOrOperator(req, res, '/api/memory-vault/memory')) return;
   const value = typeof req.body?.value === 'string' ? req.body.value : '';
   const out = mcpUpdateLongTermMemory(String(req.params.id), value);
   res.status(out.ok ? 200 : out.authorized ? 400 : 403).json(out);
 });
 
 app.delete('/api/memory-vault/memory/:id', (req: Request, res: Response) => {
-  if (!requireOwnerOrOperator(req, res, '/api/memory-vault/memory')) return;
+  if (!ensureOwnerOrOperator(req, res, '/api/memory-vault/memory')) return;
   const out = mcpDeleteLongTermMemory(String(req.params.id));
   res.status(out.ok ? 200 : out.authorized ? 404 : 403).json(out);
 });
 
 app.post('/api/memory-vault/turn', (req: Request, res: Response) => {
-  if (!requireOwnerOrOperator(req, res, '/api/memory-vault/turn')) return;
+  if (!ensureOwnerOrOperator(req, res, '/api/memory-vault/turn')) return;
   const role = req.body?.role === 'assistant' ? 'assistant' : req.body?.role === 'system' ? 'system' : 'owner';
   const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
   const lang = req.body?.lang === 'en-US' ? 'en-US' : 'bn-BD';
@@ -581,7 +581,7 @@ app.post('/api/memory-vault/turn', (req: Request, res: Response) => {
 
 // ---------- Server-Side Zara Female Voice TTS (gemini-3.8-flash-lite-tts, v1beta) ----------
 app.post('/api/tts', async (req: Request, res: Response) => {
-  if (!requireOwnerOrOperator(req, res, '/api/tts')) return;
+  if (!ensureOwnerOrOperator(req, res, '/api/tts')) return;
   const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
   const lang = req.body?.lang === 'en-US' ? 'en-US' : 'bn-BD';
   if (!rawText) {
@@ -662,7 +662,7 @@ app.get('/api/mcp/projects', requireOwnerOrOperator, (_req: Request, res: Respon
 });
 
 app.post('/api/mcp/projects', (req: Request, res: Response) => {
-  if (!requireOwnerOrOperator(req, res, '/api/mcp/projects')) return;
+  if (!ensureOwnerOrOperator(req, res, '/api/mcp/projects')) return;
   if (isKillSwitchActive()) {
     res.status(503).json({ error: 'Emergency kill switch is active.' });
     return;

@@ -157,5 +157,5 @@ export function approvalStats() {
 }
 
 export function reloadApprovals(): ApprovalRequest[] {
-  return reloadStore().approvals;
+  return listApprovals();
 }

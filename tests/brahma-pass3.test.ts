@@ -247,10 +247,11 @@ try {
     const goodApr = createApproval(owner, 'service.restart', 'approval', 'Restart caddy', { service: 'caddy' });
     const goodDecided = decideApproval(goodApr.id, owner, true, 'approved');
     assert.equal(goodDecided.ok, true);
-    assert.ok(goodDecided.payloadHash);
-    const cap = issueCapabilityToken('service.restart', goodApr.id, 300, goodDecided.payloadHash);
-    assert.equal(verifyCapabilityToken(cap, 'service.restart', { expectedPayloadHash: 'wrong-hash' }).ok, false);
-    assert.equal(verifyCapabilityToken(cap, 'service.restart', { expectedPayloadHash: goodDecided.payloadHash, consume: true }).ok, true);
+    const boundHash = goodDecided.request?.payloadHash;
+    assert.ok(boundHash);
+    const cap = issueCapabilityToken('service.restart', goodApr.id, 300, { payloadHash: boundHash });
+    assert.equal(verifyCapabilityToken(cap, 'service.restart', { payloadHash: 'wrong-hash' }).ok, false);
+    assert.equal(verifyCapabilityToken(cap, 'service.restart', { payloadHash: boundHash, consume: true }).ok, true);
   });
 
   // 6. Backup AES-256-GCM encryption, checksum tamper detection & retention pruning

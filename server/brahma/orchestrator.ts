@@ -7,7 +7,7 @@
 import crypto from 'node:crypto';
 import type { BrahmaIdentity, ExecutionRecord, ExecutionStep } from './types.ts';
 import { authorize, classifyCommand } from './policy.ts';
-import { scanPromptInjection, redactSecrets } from './securityGateway.ts';
+import { getKillSwitchState, isAgentQuarantined, isKillSwitchActive, redactSecrets, scanPromptInjection } from './securityGateway.ts';
 import { createApproval } from './approvals.ts';
 import { audit } from './audit.ts';
 import { getHealthSnapshot, setMode } from './health.ts';
