@@ -162,7 +162,7 @@ async function main(): Promise<void> {
     check('self-edit: bogus token refused', bogus.ok === false && /token/i.test(bogus.error || ''));
     const dec = decideApproval(noTok.approvalId!, owner, true, 'suite approval');
     check('self-edit: owner approval decided', dec.ok === true);
-    const token1 = issueCapabilityToken(dec.request!.action, dec.request!.id);
+    const token1 = dec.capabilityToken!; // bound to the approved payload by decideApproval
     const applied = await evo.applySelfEdit(owner, id1, token1);
     check('self-edit: approved apply verified live', applied.ok === true && applied.proposal?.status === 'applied-verified', JSON.stringify(applied.error));
     check('self-edit: live file now contains proposal', fs.readFileSync(geoPath, 'utf-8').includes('evolution-suite marker v1'));
@@ -176,10 +176,10 @@ async function main(): Promise<void> {
     fs.writeFileSync(geoPath, cur + '\n// external concurrent change\n', 'utf-8');
     const noTok3 = await evo.applySelfEdit(owner, p3.proposal!.id, '');
     const dec3 = decideApproval(noTok3.approvalId!, owner, true, 'suite approval 3');
-    const token3 = issueCapabilityToken(dec3.request!.action, dec3.request!.id);
+    const token3 = dec3.capabilityToken!;
     const stale = await evo.applySelfEdit(owner, p3.proposal!.id, token3);
     check('self-edit: stale proposal refused', stale.ok === false && stale.proposal?.status === 'stale', JSON.stringify(stale.proposal?.status));
-    check('self-edit: stale refusal does NOT consume token', verifyCapabilityToken(token3, dec3.request!.action).ok === true);
+    check('self-edit: stale refusal does NOT consume token', verifyCapabilityToken(token3, dec3.request!.action, { payloadHash: dec3.request!.payloadHash }).ok === true);
     const rej = evo.rejectSelfEdit(owner, p3.proposal!.id);
     check('self-edit: stale proposal rejectable by owner', rej.ok === true && rej.proposal?.status === 'rejected');
     fs.writeFileSync(geoPath, cur, 'utf-8'); // back to applied-v1 state before outer restore
@@ -200,25 +200,25 @@ async function main(): Promise<void> {
     check('privilege: agent cannot self-grant (owner-only decide)', selfDecide.ok === false);
     const dec = decideApproval(req.approvalId!, owner, true, 'approved for suite');
     check('privilege: owner grant decided', dec.ok === true);
-    const tok = issueCapabilityToken('backup snapshot now', dec.request!.id);
+    const tok = dec.capabilityToken!;
     const execd = await evo.executePrivileged(owner, { action: 'backup snapshot now', capabilityToken: tok });
     check('privilege: single-use execution via registered handler (real snapshot)', execd.ok === true && execd.handler === 'backup.snapshot', JSON.stringify(execd.error || execd.handler));
     const replayExec = await evo.executePrivileged(owner, { action: 'backup snapshot now', capabilityToken: tok });
     check('privilege: token replay refused', replayExec.ok === false);
     const req2 = evo.requestPrivilege(agent, { action: 'deploy production release now', justification: 'suite no-host-executor check' });
     const dec2 = decideApproval(req2.approvalId!, owner, true, 'approved (no executor here)');
-    const tok2 = issueCapabilityToken('deploy production release now', dec2.request!.id);
+    const tok2 = dec2.capabilityToken!;
     const noExec = await evo.executePrivileged(owner, { action: 'deploy production release now', capabilityToken: tok2 });
     check('privilege: no host executor → honest refusal, NOTHING claimed', noExec.ok === false && /no executor/i.test(noExec.error || ''));
-    check('privilege: token NOT consumed when no executor exists', verifyCapabilityToken(tok2, 'deploy production release now').ok === true);
+    check('privilege: token NOT consumed when no executor exists', verifyCapabilityToken(tok2, 'deploy production release now', { payloadHash: dec2.request!.payloadHash }).ok === true);
   }
 
   // ---------- A2A agent card ----------
   {
-    const card = evo.agentCard('http://test');
+    const card = evo.agentCard();
     const s = JSON.stringify(card);
-    check('agent-card: discovery shape, no secrets', card.name === 'ALO BRAHMA' && !s.includes('BRAHMA_OWNER_TOKEN=') && !/sk-[A-Za-z0-9]{10,}/.test(s));
-    check('agent-card: declares gateway-mediated execution honestly', String((card.security as { executionModel: string }).executionModel).includes('NO root'));
+    check('agent-card: minimal discovery shape, no secrets', card.name === 'ALO BRAHMA' && !s.includes('BRAHMA_OWNER_TOKEN=') && !/sk-[A-Za-z0-9]{10,}/.test(s));
+    check('agent-card: no tools, skills, endpoints, hosts or policy detail', !('capabilities' in card) && !('skills' in card) && !('endpoints' in card) && !('url' in card) && !('security' in card));
   }
 
   check('audit: chain verifies after evolution operations', verifyChain().ok === true, JSON.stringify(verifyChain()));
@@ -262,7 +262,7 @@ async function main(): Promise<void> {
     }
     check('http: guest evolution write 401 (token mode)', httpRes.guest === 401, JSON.stringify(httpRes));
     check('http: owner ReAct 200 with trace', httpRes.own === 200 && httpRes.ownOk === true && httpRes.ownTrace === true);
-    check('http: agent-card 200 public discovery', httpRes.card === 200 && httpRes.cardName === 'ALO BRAHMA');
+    check('http: agent-card 200 minimal public discovery', httpRes.card === 200 && httpRes.cardName === 'ALO BRAHMA');
     check('http: apply unknown proposal refused 400', httpRes.badApply === 400);
   }
 

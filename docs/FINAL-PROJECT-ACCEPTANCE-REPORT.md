@@ -1,3 +1,7 @@
+> **Historical document — superseded.** This report predates the security remediation pass on
+> branch `arena/aad00408-don-t-know`. Its check counts and "PASS" claims are not current.
+> Use `docs/PRODUCTION-ACCEPTANCE-GATES.md` and `docs/KNOWN-LIMITATIONS.md` for current status.
+
 # Final Project Acceptance Report — ALO BRAHMA / ALO AI Assistant
 
 Date: 2026-12-28 · Branch: `arena/0314df27-don-t-know`

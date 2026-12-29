@@ -1,3 +1,4 @@
+import './helpers/isolateData.ts';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -15,6 +16,7 @@ import {
   verifyPassword,
 } from '../server/brahmaSecurityGateway.ts';
 import {
+  DOCS_DIR,
   createDocument,
   evaluateAgentAction,
   handleCustomerChatMessage,
@@ -146,13 +148,13 @@ describe('ALO Brahma Core Safety & Isolation', () => {
     const md = createDocument({ title: 'Test Audit Report', format: 'md', content: 'Verified evidence line.' });
     assert.equal(md.validated, true);
     assert.ok(md.sizeBytes > 0);
-    assert.ok(fs.existsSync(`/tmp/alo-brahma-docs/${md.filename}`));
+    assert.ok(fs.existsSync(`${DOCS_DIR}/${md.filename}`));
 
     const html = createDocument({ title: 'Branded <script>alert(1)</script>', format: 'html', content: 'Hello ALO' });
-    const rawHtml = fs.readFileSync(`/tmp/alo-brahma-docs/${html.filename}`, 'utf-8');
+    const rawHtml = fs.readFileSync(`${DOCS_DIR}/${html.filename}`, 'utf-8');
     assert.equal(rawHtml.includes('<script>alert(1)</script>'), false);
 
-    fs.unlinkSync(`/tmp/alo-brahma-docs/${md.filename}`);
-    fs.unlinkSync(`/tmp/alo-brahma-docs/${html.filename}`);
+    fs.unlinkSync(`${DOCS_DIR}/${md.filename}`);
+    fs.unlinkSync(`${DOCS_DIR}/${html.filename}`);
   });
 });

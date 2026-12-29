@@ -53,10 +53,17 @@ export type ApprovalRequest = {
   level: PermissionLevel;
   rationale: string;
   payload: Record<string, unknown>;
-  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  /** Pending requests expire at this time. */
+  expiresAt: string;
+  /** SHA-256 over the canonical {action, payload}. Execution is refused if it differs. */
+  payloadHash: string;
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'executed';
   decidedAt?: string;
   decidedBy?: string;
   note?: string;
+  /** Execution window end for an approved request. */
+  approvedUntil?: string;
+  executedAt?: string;
 };
 
 export type AuditEvent = {
@@ -121,6 +128,10 @@ export type BrahmaAgent = {
 
 export type MemoryType = 'personal' | 'project' | 'operational' | 'knowledge';
 
+/** Pass 4 categories (A–F). Stored alongside the existing `type` scope; old records have none. */
+export type MemoryCategory = 'preference' | 'personal' | 'project' | 'conversation' | 'operational' | 'task';
+export type MemoryApproval = 'approved' | 'pending' | 'rejected';
+
 export type BrahmaMemory = {
   id: string;
   type: MemoryType;
@@ -131,8 +142,17 @@ export type BrahmaMemory = {
   updatedAt: string;
   expiresAt?: string;
   verified: boolean;
-  version?: number;
-  history?: Array<{ ts: string; value: string }>;
+  /** Optional Pass 4 fields. Legacy records without them are treated as approved, active, unscoped. */
+  category?: MemoryCategory;
+  /** Where the memory came from, e.g. `conv:<id>#<index>` or `manual`. Never a secret. */
+  sourceRef?: string;
+  /** 0..1. Explicit owner statements are 1.0; inferred proposals are lower. */
+  confidence?: number;
+  approval?: MemoryApproval;
+  status?: 'active' | 'superseded';
+  supersededBy?: string;
+  /** `until-deleted` (default) or `ttl` (expiresAt set). */
+  retention?: 'until-deleted' | 'ttl';
 };
 
 export type SkillManifest = {

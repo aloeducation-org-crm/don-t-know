@@ -2,6 +2,7 @@ import {
   claimOwnerAuth,
   createBrahmaMemory,
   evaluateSecurityPolicy,
+  requestPolicyApproval,
   fetchAgentsAndTraces,
   fetchApiHub,
   fetchBrahmaMemories,
@@ -20,6 +21,7 @@ import {
   verifyAuditIntegrity,
   verifyOwnerAuth,
 } from '../services/BrahmaClient.ts';
+import { ownerHeaders } from '../services/ownerAuth.ts';
 
 let ownerSessionToken = ''; // Held strictly in JS memory, never localStorage!
 
@@ -190,9 +192,16 @@ export function renderBrahmaDashboard(
       for (const a of ov.approvals.slice(0, 5)) {
         const item = document.createElement('div');
         item.className = 'bh-hub-item';
+        // Show the exact action and the bound payload the owner is approving, not a summary.
         const span = document.createElement('span');
-        span.textContent = `[${a.status}] ${a.action} → ${a.target}`;
+        span.textContent = `[${a.status}] ${a.action} (level: ${a.target})`;
         item.appendChild(span);
+        const detail = document.createElement('div');
+        detail.className = 'bh-hub-sub';
+        const hash = a.payloadHash ? `payload sha256 ${a.payloadHash.slice(0, 16)}…` : 'payload hash unavailable';
+        const exp = a.expiresAt ? ` · expires ${new Date(a.expiresAt).toLocaleTimeString()}` : '';
+        detail.textContent = `${hash}${exp}${a.payloadJson ? ` · payload ${a.payloadJson}` : ''}`;
+        item.appendChild(detail);
         if (a.status === 'pending') {
           const okB = document.createElement('button');
           okB.type = 'button';
@@ -218,8 +227,8 @@ export function renderBrahmaDashboard(
       }
     };
     reqBtn.addEventListener('click', async () => {
-      await evaluateSecurityPolicy({ action: 'deploy_production', role: 'owner', target: 'alo-crm' });
-      onToast('Created approval request for deploy_production');
+      const rq = await requestPolicyApproval({ action: 'deploy_production', target: 'alo-crm' });
+      onToast(rq.reason);
       await refresh();
     });
     row.appendChild(reqBtn);
@@ -311,9 +320,24 @@ export function renderBrahmaDashboard(
         const span = document.createElement('span');
         span.textContent = `${d.filename} (${d.sizeBytes}B)`;
         const a = document.createElement('a');
-        a.href = `/api/documents/${encodeURIComponent(d.filename)}`;
+        // Owner-gated download: fetch with the owner header, then save the blob.
+        a.href = '#';
         a.className = 'bh-btn';
         a.textContent = 'Download';
+        a.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          void fetch(`/api/brahma/documents/download/${encodeURIComponent(d.filename)}`, { headers: ownerHeaders() })
+            .then(async (r) => {
+              if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
+              const url = URL.createObjectURL(await r.blob());
+              const link = document.createElement('a');
+              link.href = url;
+              link.download = d.filename;
+              link.click();
+              URL.revokeObjectURL(url);
+            })
+            .catch((err: unknown) => onToast(err instanceof Error ? err.message : 'Download failed'));
+        });
         item.append(span, a);
         list.appendChild(item);
       }
@@ -464,11 +488,11 @@ export function renderBrahmaDashboard(
 
   // 11. Honest 31-Module Acceptance Status Matrix
   {
-    const c = card('31-Module Acceptance Status', 'Truthful PASS / PARTIAL / BLOCKED');
+    const c = card('Module Catalog Status', 'Server-reported status per module');
     const out = pre();
     void fetchModuleCatalog().then((cat) => {
       out.textContent =
-        `PASS: ${cat.counts.PASS} · PARTIAL: ${cat.counts.PARTIAL} · BLOCKED: ${cat.counts.BLOCKED}\n\n` +
+        `${Object.entries(cat.counts).map(([k, v]) => `${k}: ${v}`).join(' · ')}\n\n` +
         cat.modules.map((m) => `${String(m.id).padStart(2, '0')}. [${m.status}] ${m.name} — ${m.note}`).join('\n');
     });
     c.appendChild(out);

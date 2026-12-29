@@ -11,7 +11,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type { ApprovalRequest } from './types.ts';
 
-export const DATA_DIR = process.env.ALO_DATA_DIR || path.join(process.cwd(), 'data');
+import { atomicWriteFileSync, dataDir, ensureDataDir, quarantineCorruptFile, restrictFilePermissions } from './paths.ts';
+
+export const DATA_DIR = dataDir();
 const FILE = path.join(DATA_DIR, 'brahma-store.json');
 const LAST_GOOD_FILE = path.join(DATA_DIR, 'brahma-store.last-good.json');
 const LOCK_FILE = `${FILE}.lock`;
@@ -175,8 +177,31 @@ function cleanupOrphanedTemps(): void {
 
 export interface ConversationMsg { ts: string; role: 'owner' | 'assistant' | 'system'; text: string }
 export interface Conversation { id: string; title: string; lang: 'bn-BD' | 'en-US'; messages: ConversationMsg[]; createdAt: string; updatedAt: string }
+/** Pass 4: persistent task context for continuation after interruption. Owner data only. */
+export interface TaskState {
+  id: string;
+  title: string;
+  /** The owner's original intent, redacted and truncated. */
+  intent: string;
+  repo?: string;
+  branch?: string;
+  /** Only set from a tool or git result, never from model text. */
+  lastVerifiedCommit?: string;
+  status: 'active' | 'waiting-approval' | 'blocked' | 'interrupted' | 'completed' | 'failed';
+  completedSteps: string[];
+  pendingSteps: string[];
+  toolResults: Array<{ ts: string; tool: string; ok: boolean; summary: string }>;
+  blockers: string[];
+  approvalsRequired: string[];
+  nextOperation?: string;
+  /** Bounded progress log: phase changes only. */
+  progress: Array<{ ts: string; phase: string; detail: string }>;
+  conversationId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
 export interface AgentTask { id: string; title: string; agentId: string; status: 'queued' | 'running' | 'waiting-approval' | 'completed' | 'failed' | 'cancelled' | 'rolled-back'; steps: string[]; result: string; evidence: string; createdAt: string; updatedAt: string }
-export interface Device { id: string; platform: 'windows' | 'android' | 'ubuntu-agent' | 'server-b'; name: string; secretHash: string; status: 'paired' | 'revoked'; lastSeenAt?: string; info: Record<string, unknown>; createdAt: string }
+export interface Device { id: string; platform: 'windows' | 'android' | 'ubuntu-agent' | 'server-b'; name: string; secretHash: string; status: 'paired' | 'revoked'; /** Highest heartbeat timestamp (ms) accepted; replays at or below it are refused. */ lastProofTs?: number; lastSeenAt?: string; info: Record<string, unknown>; createdAt: string }
 export interface ServerReport { deviceId: string; ts: string; telemetry: Record<string, unknown> }
 export interface CustomerSession { id: string; createdAt: string; messages: ConversationMsg[] }
 export interface BackupRecord { id: string; ts: string; kind: 'snapshot' | 'restic'; ok: boolean; file?: string; sha256?: string; detail: string }
@@ -303,6 +328,8 @@ export interface BrahmaStore {
   version: number;
   conversations: Conversation[];
   agentTasks: AgentTask[];
+  /** Pass 4 task continuity records (see taskState.ts). */
+  taskStates: TaskState[];
   devices: Device[];
   serverReports: ServerReport[];
   customerSessions: CustomerSession[];
@@ -349,31 +376,20 @@ export interface BrahmaStore {
 }
 
 function empty(): BrahmaStore {
-  return {
-    version: STORE_VERSION, conversations: [], agentTasks: [], devices: [], serverReports: [],
-    customerSessions: [], customerKb: [], backups: [], providerUsage: [], agentConfigs: {},
-    incidents: [], workspaces: [], selfEditProposals: [], privilegeRequests: [], evolutionRuns: [],
-    knowledgeItems: [], remediationLog: [], ragChunks: [], ingestionJobs: [],
-    consumedTokens: {}, revokedTokens: {},
-    killSwitch: { active: false, reason: '' },
-    quarantinedAgents: {},
-    mcpServers: [], a2aNonces: {}, a2aMessages: [], browserSessions: [], independentVerifications: [],
-    approvals: [], educationStudents: [], customAgents: [], workflowTemplates: [],
-  };
-}
-
-function isValidStoreShape(raw: unknown): raw is Record<string, unknown> {
-  return Boolean(raw && typeof raw === 'object' && !Array.isArray(raw));
+  return { version: STORE_VERSION, conversations: [], agentTasks: [], taskStates: [], devices: [], serverReports: [], customerSessions: [], customerKb: [], backups: [], providerUsage: [], agentConfigs: {}, incidents: [], workspaces: [], selfEditProposals: [], privilegeRequests: [], evolutionRuns: [], knowledgeItems: [], remediationLog: [], ragChunks: [], ingestionJobs: [] };
 }
 
 let storeHealth: StoreHealth = { status: 'ok', file: FILE };
 let data: BrahmaStore = empty();
-
-function loadStoreFromDisk(strictProduction: boolean): BrahmaStore {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  cleanupOrphanedTemps();
-  if (!fs.existsSync(FILE)) return empty();
-  try {
+/** Set when the on-disk store could not be parsed. The corrupt bytes are
+ *  quarantined (never overwritten) and this is surfaced via storeStats(). */
+let loadError: string | null = null;
+let quarantinedTo: string | null = null;
+let lastSaveError: string | null = null;
+try {
+  ensureDataDir(DATA_DIR);
+  if (fs.existsSync(FILE)) {
+    restrictFilePermissions(FILE);
     const parsed = JSON.parse(fs.readFileSync(FILE, 'utf-8'));
     if (!isValidStoreShape(parsed)) throw new Error('Root store JSON is not an object.');
     storeHealth = { ...storeHealth, status: 'ok', file: FILE };
@@ -412,9 +428,13 @@ function loadStoreFromDisk(strictProduction: boolean): BrahmaStore {
     console.error(`[BRAHMA STORE] Corruption detected (${reason}). Corrupt copy preserved at ${archivePath}. No valid last-good backup available.`);
     return empty();
   }
+} catch (e) {
+  loadError = e instanceof Error ? e.message : String(e);
+  const q = quarantineCorruptFile(FILE);
+  quarantinedTo = q.quarantinedTo ?? null;
+  console.error(`[BRAHMA] brahma-store.json is unreadable (${loadError}). ${q.ok ? `Preserved as ${q.quarantinedTo}; starting empty.` : `Quarantine failed (${q.error}); starting empty and NOT overwriting the file until restored.`}`);
+  data = empty();
 }
-
-data = loadStoreFromDisk(true);
 
 /** v1 (Phase-1-only files) -> v2 unified store. Idempotent, non-destructive. */
 export function migrate(raw: unknown): BrahmaStore {
@@ -426,6 +446,7 @@ export function migrate(raw: unknown): BrahmaStore {
     version: STORE_VERSION,
     conversations: Array.isArray(r.conversations) ? r.conversations : [],
     agentTasks: Array.isArray(r.agentTasks) ? r.agentTasks : [],
+    taskStates: Array.isArray(r.taskStates) ? r.taskStates : [],
     devices: Array.isArray(r.devices) ? r.devices : [],
     serverReports: Array.isArray(r.serverReports) ? r.serverReports : [],
     customerSessions: Array.isArray(r.customerSessions) ? r.customerSessions : [],
@@ -459,49 +480,25 @@ export function migrate(raw: unknown): BrahmaStore {
 }
 
 let dirty = false;
-function reloadLatestFromDiskUnlocked(): void {
-  if (!fs.existsSync(FILE)) return;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(FILE, 'utf-8'));
-    if (isValidStoreShape(parsed)) data = migrate(parsed);
-  } catch (err) {
-    throw new Error(`Refusing store transaction over corrupt disk file: ${err instanceof Error ? err.message : String(err)}`);
+/** Atomic save (temp + fsync + rename). Failures are recorded and logged,
+ *  never silently dropped; returns false so callers can react. */
+export function saveStore(): boolean {
+  // Never overwrite an unreadable store that could not be quarantined.
+  if (loadError && !quarantinedTo && fs.existsSync(FILE)) {
+    lastSaveError = 'Refusing to overwrite unreadable brahma-store.json (quarantine failed).';
+    console.error(`[BRAHMA] ${lastSaveError}`);
+    return false;
   }
-}
-
-/**
- * Atomic, cross-process locked read-modify-write transaction.
- * Reloads latest committed disk state under lock so concurrent processes never overwrite each other.
- */
-export function transactStore<T>(fn: (s: BrahmaStore) => T, opts: { persist?: boolean } = {}): T {
-  const persist = opts.persist !== false;
-  return withFileLock(LOCK_FILE, () => {
-    reloadLatestFromDiskUnlocked();
-    const res = fn(data);
-    if (persist) {
-      atomicWriteJson(FILE, data);
-      atomicWriteJson(LAST_GOOD_FILE, data);
-      dirty = false;
-      storeHealth = { ...storeHealth, status: storeHealth.status === 'corrupt-halted' ? 'ok' : storeHealth.status, lastCommittedAt: new Date().toISOString() };
-    }
-    return res;
-  });
-}
-
-export function saveStore(): void {
-  withFileLock(LOCK_FILE, () => {
-    atomicWriteJson(FILE, data);
-    atomicWriteJson(LAST_GOOD_FILE, data);
+  try {
+    atomicWriteFileSync(FILE, JSON.stringify(data, null, 2));
     dirty = false;
-    storeHealth = { ...storeHealth, lastCommittedAt: new Date().toISOString() };
-  });
-}
-
-export function reloadStore(): BrahmaStore {
-  return withFileLock(LOCK_FILE, () => {
-    data = loadStoreFromDisk(true);
-    return data;
-  });
+    lastSaveError = null;
+    return true;
+  } catch (e) {
+    lastSaveError = e instanceof Error ? e.message : String(e);
+    console.error(`[BRAHMA] Store persist FAILED (${FILE}): ${lastSaveError}`);
+    return false;
+  }
 }
 
 export function getStoreHealth(): StoreHealth { return { ...storeHealth }; }
@@ -513,15 +510,7 @@ export function touch(): void {
   }
 }
 export function storeStats() {
-  return {
-    version: data.version, file: FILE, dirty, health: storeHealth.status,
-    conversations: data.conversations.length, agentTasks: data.agentTasks.length,
-    devices: data.devices.length, customerSessions: data.customerSessions.length,
-    backups: data.backups.length, providerUsage: data.providerUsage.length,
-    approvals: data.approvals.length,
-    consumedTokens: Object.keys(data.consumedTokens).length,
-    revokedTokens: Object.keys(data.revokedTokens).length,
-  };
+  return { version: data.version, file: FILE, dirty, loadError, quarantinedTo, lastSaveError, conversations: data.conversations.length, agentTasks: data.agentTasks.length, devices: data.devices.length, customerSessions: data.customerSessions.length, backups: data.backups.length, providerUsage: data.providerUsage.length };
 }
 export const newId = (prefix: string) => `${prefix}-${crypto.randomBytes(4).toString('hex')}`;
 export const sha256 = (s: string) => crypto.createHash('sha256').update(s).digest('hex');

@@ -3,14 +3,17 @@
  * Brain ≠ Gateway ≠ Execution: this router only talks to gateway modules.
  */
 import { Router, type Request, type Response } from 'express';
+import { apiErrorHandler } from '../apiError.ts';
 import type { BrahmaIdentity, MemoryType, OperatingMode } from './types.ts';
-import { resolveIdentity, authMode, scanPromptInjection, redactSecrets, rateLimited, issueCapabilityToken, verifyCapabilityToken } from './securityGateway.ts';
+import { resolveIdentity, authMode, scanPromptInjection, redactSecrets, rateLimited, issueCapabilityToken, verifyCapabilityToken, capabilityIssuanceEnabled } from './securityGateway.ts';
 import { audit, listAudit, verifyChain, auditStats } from './audit.ts';
 import { COMMAND_MATRIX } from './policy.ts';
-import { createApproval, listApprovals, decideApproval, approvalStats } from './approvals.ts';
+import { createApproval, listApprovals, decideApproval, approvalStats, authorizeApprovedExecution, payloadDigest } from './approvals.ts';
 import { executeCommand, listExecutions, classifyPreview } from './orchestrator.ts';
 import { getHealthSnapshot, setMode, RESOURCE_BUDGET } from './health.ts';
-import { addMemory, listMemories, deleteMemory, memoryStats } from './memoryEngine.ts';
+import { addMemory, listMemories, deleteMemory, memoryStats, retrieveMemories, memorySummary, setMemoryApproval, forgetCandidates, forgetMemories, getMemory } from './memoryEngine.ts';
+import { createTaskState, recordToolResult, recordTaskProgress, markTaskCompleted, listTaskStates } from './taskState.ts';
+import { PROGRESS_PHASES, categoryFromText } from './conversation.ts';
 import { stageSkill, listSkills, promoteSkill, rollbackSkill } from './skillCrucible.ts';
 import { COMPONENTS, checkWiring, pinConflictCheck } from './hardware.ts';
 import { AGENTS, MODULES, SECURITY_LAYERS, ROADMAP, INTEGRATIONS } from './catalog.ts';
@@ -28,7 +31,8 @@ import { homeAssistantTest, homeAssistantStates, spotifyStatus, voiceServicesSta
 import { createSnapshot, resticStatus, verifySnapshotRestore, listBackups } from './backup.ts';
 import { brahmaChat, brahmaChatStream, summariseConversation, setPersonality, getPersonality } from './chatCore.ts';
 import { searchMemories } from './semanticMemory.ts';
-import { updateMemory, exportMemories, importMemories, looksLikeSecret } from './memoryEngine.ts';
+import { updateMemory, exportMemories, importMemories } from './memoryEngine.ts';
+import { looksLikeCredential } from './securityGateway.ts';
 import { enqueueAgentTask, queueStats, setAgentConfig } from './agentTasks.ts';
 import { cloneWorkspace, listWorkspaces, listWorkspaceFiles, readWorkspaceFile, writeWorkspaceFile, runWorkspaceCheck, workspaceDiff, pushWorkspace, createWorkspacePullRequest } from './codingWorkspace.ts';
 import { transcribeAudio, synthesizeSpeech } from './voiceServices.ts';
@@ -68,6 +72,43 @@ import { browserRuntimeStatus, listBrowserSessions, createBrowserSession, termin
 import { classifyRepoPathTier, runIndependentVerification, listVerificationReports } from './engineeringControls.ts';
 
 function id(req: Request): BrahmaIdentity { return resolveIdentity(req); }
+
+/**
+ * Default-deny route policy for /api/brahma. Only the routes below are
+ * reachable without an owner/operator token. Everything else requires a
+ * non-guest identity whenever BRAHMA_OWNER_TOKEN is configured (token mode).
+ * Customer-facing routes are minimal and isolated (customerChat.ts).
+ * Paths are relative to the /api/brahma mount point.
+ */
+export const PUBLIC_BRAHMA_ROUTES: ReadonlyArray<{ method: 'GET' | 'POST'; path: RegExp; purpose: string }> = [
+  { method: 'GET', path: /^\/ready\/?$/, purpose: 'liveness readiness flag (no internals)' },
+  { method: 'GET', path: /^\/version\/?$/, purpose: 'product + version string' },
+  { method: 'GET', path: /^\/status\/?$/, purpose: 'auth mode + caller identity (no secrets)' },
+  { method: 'GET', path: /^\/customer\/status\/?$/, purpose: 'customer isolation summary' },
+  { method: 'GET', path: /^\/customer\/kb\/?$/, purpose: 'public customer knowledge base (read-only)' },
+  { method: 'POST', path: /^\/customer\/chat\/?$/, purpose: 'public customer chat (customer namespace only)' },
+  { method: 'GET', path: /^\/integrations\/spotify\/callback\/?$/, purpose: 'Spotify OAuth redirect (state-verified)' },
+  { method: 'GET', path: /^\/agent-card\/?$/, purpose: 'minimal sanitized discovery card (no tools, skills, paths or hosts)' },
+];
+
+/**
+ * Agent access class: paired devices (ubuntu agent, Windows, Android, server-b).
+ * These routes skip the owner-token gate because the device is not an owner, but
+ * every handler authenticates the device itself (per-device HMAC proof + replay guard).
+ * No agent route grants owner capabilities.
+ */
+export const AGENT_BRAHMA_ROUTES: ReadonlyArray<{ method: 'GET' | 'POST'; path: RegExp; purpose: string }> = [
+  { method: 'POST', path: /^\/servers\/heartbeat\/?$/, purpose: 'device heartbeat (HMAC proof, replay-guarded, revocable)' },
+];
+
+export function isPublicBrahmaRoute(method: string, path: string): boolean {
+  return PUBLIC_BRAHMA_ROUTES.some((r) => r.method === method && r.path.test(path));
+}
+
+export function isAgentBrahmaRoute(method: string, path: string): boolean {
+  return AGENT_BRAHMA_ROUTES.some((r) => r.method === method && r.path.test(path));
+}
+
 function denyWrite(identity: BrahmaIdentity, res: Response): boolean {
   if (identity.role === 'guest') { audit(identity.id, identity.role, 'brahma:write', 'denied', 'Guest write attempt blocked (set BRAHMA_OWNER_TOKEN).'); res.status(401).json({ ok: false, error: 'Owner/operator token required. Set BRAHMA_OWNER_TOKEN on the server (Settings > Secrets) — keys never go to the frontend.' }); return true; }
   return false;
@@ -101,6 +142,31 @@ export function createBrahmaRouter(): Router {
     next();
   });
 
+  // Centralized default-deny authentication gate (fail-closed). Per-handler
+  // checks remain in place for role/action rules (owner vs operator, etc.).
+  r.use((req, res, next) => {
+    if (isPublicBrahmaRoute(req.method, req.path) || isAgentBrahmaRoute(req.method, req.path)) { next(); return; }
+    const identity = id(req);
+    if (identity.role === 'guest' && authMode() === 'token') {
+      audit(identity.id, identity.role, `${req.method} /api/brahma${req.path}`, 'denied', 'Unauthenticated request blocked by default-deny route policy.');
+      res.status(401).json({ ok: false, error: 'Owner/operator token required.', code: 'AUTH_REQUIRED' });
+      return;
+    }
+    next();
+  });
+
+  // Owner memory is owner-only, enforced here for every /memory route (Pass 4). Operators and
+  // guests never read or change it, whether the route is new or pre-existing.
+  r.use('/memory', (req, res, next) => {
+    const identity = id(req);
+    if (identity.role !== 'owner') {
+      audit(identity.id, identity.role, `${req.method} /api/brahma/memory${req.path === '/' ? '' : req.path}`, 'denied', 'Owner memory is accessible only in an authenticated owner session.');
+      res.status(403).json({ ok: false, error: 'Owner session required for memory.', code: 'OWNER_ONLY' });
+      return;
+    }
+    next();
+  });
+
   r.get('/status', (req, res) => {
     const identity = id(req);
     res.json({ ok: true, product: 'ALO BRAHMA', tagline: 'YOUR PERSONAL AI TWIN — INTELLIGENCE · SECURITY · AUTONOMY · CONTROL', phase: 1, identity: { id: identity.id, role: identity.role, source: identity.source }, authMode: authMode(), tokenConfigured: authMode() === 'token', health: getHealthSnapshot(), approvals: approvalStats(), audit: auditStats(), memory: memoryStats(), modules: MODULES.length, securityLayers: SECURITY_LAYERS.length, agents: AGENTS.length });
@@ -124,11 +190,13 @@ export function createBrahmaRouter(): Router {
   r.get('/executions', (req, res) => { const identity = id(req); if (denyGuestInTokenMode(identity, res, 'executions')) return; res.json({ ok: true, executions: listExecutions(20) }); });
   r.post('/execute', (req, res) => {
     const identity = id(req);
-    if (rateLimited(identity.id)) { res.status(429).json({ ok: false, error: 'Rate limit exceeded (Layer 18).' }); return; }
     if (denyWrite(identity, res)) return;
     const command = String(req.body?.command || '').trim();
     if (!command) { res.status(400).json({ ok: false, error: 'command is required' }); return; }
+    // Dry runs are previews: they never execute and do not consume the execution rate budget.
+    // Owner/operator auth still runs first; a refused guest attempt is audited as a denial.
     if (req.body?.dryRun) { res.json({ ok: true, dryRun: true, preview: classifyPreview(command) }); return; }
+    if (rateLimited(identity.id)) { res.status(429).json({ ok: false, error: 'Rate limit exceeded (Layer 18).' }); return; }
     const rec = executeCommand(identity, command, { agentId: req.body?.agentId });
     res.status(rec.status === 'blocked' ? 403 : 200).json({ ok: rec.status !== 'blocked', execution: rec, voiceState: rec.status === 'blocked' ? 'approval-required' : 'executing' });
   });
@@ -139,18 +207,42 @@ export function createBrahmaRouter(): Router {
     const identity = id(req); if (denyWrite(identity, res)) return;
     const action = String(req.body?.action || '').trim();
     if (!action) { res.status(400).json({ ok: false, error: 'action required' }); return; }
+    // Level comes from server-side policy only. A client cannot downgrade the level of a request.
     const preview = classifyPreview(action).rule;
-    const approval = createApproval(identity, action, req.body?.level || preview.level, req.body?.rationale || preview.rationale, req.body?.payload || {});
+    const approval = createApproval(identity, action, preview.level, preview.rationale, req.body?.payload && typeof req.body.payload === 'object' ? req.body.payload : {});
     res.status(201).json({ ok: true, approval });
+  });
+  // Side-effect-free policy evaluation. Returns the decision only: it never creates
+  // an approval, never issues a token and never writes the audit ledger.
+  r.post('/policy/evaluate', (req, res) => {
+    const action = String(req.body?.action || '').trim();
+    if (!action) { res.status(400).json({ ok: false, error: 'action required' }); return; }
+    const preview = classifyPreview(action);
+    const level = preview.rule.level;
+    res.json({
+      ok: true,
+      decision: preview.injection.blocked ? 'blocked_injection' : level === 'denied' ? 'denied' : level === 'auto' ? 'auto' : 'approval_required',
+      requiresApproval: !preview.injection.blocked && level !== 'auto' && level !== 'denied',
+      level: preview.injection.blocked ? 'denied' : level,
+      rule: { id: preview.rule.id, label: preview.rule.label, rationale: preview.rule.rationale },
+      injectionFindings: preview.injection.findings,
+    });
   });
   r.post('/approvals/:id/decide', (req, res) => {
     const identity = id(req);
-    if (rateLimited(`decide:${identity.id}`, 30, 60_000)) { res.status(429).json({ ok: false, error: 'Decision rate limit exceeded.' }); return; }
-    const approve = Boolean(req.body?.approve);
-    const out = decideApproval(String(req.params.id), identity, approve, String(req.body?.note || ''));
-    if (!out.ok) { res.status(403).json({ ok: false, error: out.error }); return; }
-    const capabilityToken = approve && out.request ? issueCapabilityToken(out.request.action, out.request.id, 300, out.payloadHash) : undefined;
-    res.json({ ok: true, approval: out.request, capabilityToken, note: approve ? 'Scoped 5-minute capability token issued. Execution still goes through the gateway.' : undefined });
+    const out = decideApproval(String(req.params.id), identity, Boolean(req.body?.approve), String(req.body?.note || ''));
+    if (!out.ok) {
+      const status = out.code === 'OWNER_REQUIRED' ? 403 : out.code === 'TOKEN_SECRET_MISSING' ? 503 : out.code === 'NOT_FOUND' ? 404 : 409;
+      res.status(status).json({ ok: false, error: out.error, code: out.code });
+      return;
+    }
+    const approved = out.request?.status === 'approved';
+    res.json({
+      ok: true,
+      approval: out.request,
+      capabilityToken: approved ? out.capabilityToken : undefined,
+      note: approved ? `Single-use token bound to payloadHash ${out.request?.payloadHash.slice(0, 16)}…; valid for 300 s; execution re-checks the payload.` : undefined,
+    });
   });
   r.post('/capability/verify', (req, res) => {
     const identity = id(req);
@@ -190,6 +282,11 @@ export function createBrahmaRouter(): Router {
     const identity = id(req); if (denyWrite(identity, res)) return;
     const value = String(req.body?.value || '').trim();
     if (!value) { res.status(400).json({ ok: false, error: 'value required' }); return; }
+    if (looksLikeCredential(value)) {
+      audit(identity.id, identity.role, 'memory:add', 'denied', 'Credential-shaped value refused (never stored in memory).');
+      res.status(400).json({ ok: false, error: 'Refused: value looks like a credential. Secrets belong in the vault/env, not memory.', code: 'CREDENTIAL_REFUSED' });
+      return;
+    }
     const type = (['personal', 'project', 'operational', 'knowledge'].includes(req.body?.type) ? req.body.type : 'personal') as MemoryType;
     const out = addMemory({ type, key: String(req.body?.key || ''), value, source: identity.id, ttlDays: req.body?.ttlDays, verified: Boolean(req.body?.verified) });
     audit(identity.id, identity.role, 'memory:add', 'allowed', `${type}: ${redactSecrets(out.item.key)}`);
@@ -461,7 +558,7 @@ export function createBrahmaRouter(): Router {
     const identity = id(req); if (denyWrite(identity, res)) return;
     const text = String(req.body?.message || req.body?.text || '').trim().slice(0, 4000);
     if (!text) { res.status(400).json({ ok: false, error: 'message required' }); return; }
-    const out = await brahmaChat(identity, text, { mode: req.body?.mode, dataClass: req.body?.dataClass, conversationId: req.body?.conversationId });
+    const out = await brahmaChat(identity, text, { mode: req.body?.mode, dataClass: req.body?.dataClass, conversationId: req.body?.conversationId, authorizeSensitive: req.body?.authorizeSensitive === true });
     // Persist to conversation when provided.
     if (req.body?.conversationId) {
       const conv = getStore().conversations.find((c) => c.id === req.body.conversationId);
@@ -480,9 +577,19 @@ export function createBrahmaRouter(): Router {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
+    const cid = typeof req.body?.conversationId === 'string' ? req.body.conversationId : undefined;
+    const conversation = cid && (identity.role === 'owner' || identity.role === 'operator') ? getStore().conversations.find((c) => c.id === cid) : undefined;
+    let answer = '';
     try {
-      for await (const ev of brahmaChatStream(identity, text, { mode: req.body?.mode, dataClass: req.body?.dataClass })) {
+      for await (const ev of brahmaChatStream(identity, text, { mode: req.body?.mode, dataClass: req.body?.dataClass, conversationId: cid, authorizeSensitive: req.body?.authorizeSensitive === true })) {
+        if (ev.type === 'chunk') answer += ev.data;
         res.write(`event: ${ev.type}\ndata: ${JSON.stringify({ data: ev.data, meta: ev.meta || undefined })}\n\n`);
+      }
+      // Persist the completed turn (the same as /chat). Partial or failed streams are not saved as answers.
+      if (conversation && answer.trim()) {
+        conversation.messages.push({ ts: new Date().toISOString(), role: 'owner', text: redactSecrets(text) });
+        conversation.messages.push({ ts: new Date().toISOString(), role: 'assistant', text: answer.slice(0, 4000) });
+        conversation.updatedAt = new Date().toISOString(); touch();
       }
     } catch (e) {
       res.write(`event: error\ndata: ${JSON.stringify({ data: e instanceof Error ? e.message : 'stream failed' })}\n\n`);
@@ -510,15 +617,110 @@ export function createBrahmaRouter(): Router {
   });
   r.patch('/memory/:id', (req, res) => {
     const identity = id(req); if (denyWrite(identity, res)) return;
-    if (looksLikeSecret(String(req.body?.value || ''))) { res.status(400).json({ ok: false, error: 'Refused: looks like a credential.' }); return; }
+    if (looksLikeCredential(String(req.body?.value || ''))) { res.status(400).json({ ok: false, error: 'Refused: looks like a credential.' }); return; }
     const out = updateMemory(String(req.params.id), String(req.body?.value || ''));
     if (!out.ok) { res.status(400).json({ ok: false, error: out.error }); return; }
     audit(identity.id, identity.role, 'memory:correct', 'allowed', out.item!.key);
     res.json({ ok: true, item: out.item });
   });
+  // ===== Pass 4: owner memory controls, retrieval, forget workflow, history =====
+  r.get('/memory/summary', (req, res) => {
+    const identity = id(req);
+    if (identity.role !== 'owner') { res.status(403).json({ ok: false, error: 'Owner session required for memory.', code: 'OWNER_ONLY' }); return; }
+    res.json(memorySummary(identity));
+  });
+  r.get('/memory/retrieve', (req, res) => {
+    const identity = id(req);
+    const out = retrieveMemories(identity, String(req.query.q || '').slice(0, 400), { limit: Number(req.query.limit) || 5 });
+    if (!out.ok) { res.status(401).json({ ok: false, error: out.reason }); return; }
+    res.json({ ok: true, items: out.items, excludedUnsafe: out.excludedUnsafe });
+  });
+  r.post('/memory/remember', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const value = String(req.body?.value || '').trim().slice(0, 2000);
+    if (!value) { res.status(400).json({ ok: false, error: 'value required' }); return; }
+    if (looksLikeCredential(value)) {
+      audit(identity.id, identity.role, 'memory:write', 'denied', 'Credential-shaped value refused (never stored in memory).');
+      res.status(400).json({ ok: false, error: 'Refused: value looks like a credential. Secrets belong in the vault/env, not memory.', code: 'CREDENTIAL_REFUSED' });
+      return;
+    }
+    const sensitive = /password|passcode|\bpin\b|\botp\b|\bnid\b|passport|bank|card number|date of birth/i.test(value);
+    if (sensitive && req.body?.authorizeSensitive !== true) {
+      res.status(409).json({ ok: false, code: 'SENSITIVE_NEEDS_AUTHORIZATION', error: 'Sensitive content needs explicit authorization (authorizeSensitive: true).' });
+      return;
+    }
+    const category = (['preference', 'personal', 'project', 'conversation', 'operational', 'task'].includes(req.body?.category) ? req.body.category : categoryFromText(value));
+    const out = addMemory({ type: 'personal', key: String(req.body?.key || value.slice(0, 60)), value, source: identity.id, category, sourceRef: 'manual', confidence: 1, approval: 'approved', verified: Boolean(req.body?.verified) });
+    audit(identity.id, identity.role, 'memory:write', 'allowed', `${out.item.id} category=${category}${out.deduped ? ' deduped' : ''}${out.supersedes ? ` superseded=${out.supersedes.join(',')}` : ''}`);
+    res.status(201).json({ ok: true, item: out.item, deduped: out.deduped, supersedes: out.supersedes || [] });
+  });
+  r.post('/memory/:id/approve', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const decision = req.body?.decision === 'rejected' ? 'rejected' : 'approved';
+    const out = setMemoryApproval(String(req.params.id), decision, identity);
+    if (!out.ok) { res.status(400).json({ ok: false, error: out.error }); return; }
+    res.json({ ok: true, item: out.item });
+  });
+  r.post('/memory/forget', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
+    const query = String(req.body?.query || '').slice(0, 200);
+    if (!req.body?.confirm || !ids.length) {
+      // Preview only. Nothing is deleted without confirm: true and explicit ids.
+      const preview = forgetCandidates(identity, query);
+      res.json({ ok: true, deleted: false, preview: true, candidates: preview.candidates, note: 'Send {ids:[...], confirm:true} to delete the selected items.' });
+      return;
+    }
+    const out = forgetMemories(identity, ids);
+    if (!out.ok) { res.status(403).json(out); return; }
+    res.json({ ...out, deleted: out.deleted.length > 0 });
+  });
+  r.get('/memory/history', (req, res) => {
+    const identity = id(req);
+    if (identity.role !== 'owner') { res.status(403).json({ ok: false, error: 'Owner session required for memory.', code: 'OWNER_ONLY' }); return; }
+    const limit = Math.min(Number(req.query.limit) || 100, 500);
+    const events = listAudit(500).filter((e) => String(e.action).startsWith('memory:') || String(e.action).startsWith('task:')).slice(0, limit);
+    res.json({ ok: true, events });
+  });
+  // ===== Pass 4: task continuity =====
+  r.get('/tasks/state', (req, res) => {
+    const identity = id(req);
+    if (identity.role !== 'owner') { res.status(403).json({ ok: false, error: 'Owner session required for memory.', code: 'OWNER_ONLY' }); return; }
+    res.json({ ok: true, tasks: listTaskStates(identity).slice(0, 50) });
+  });
+  r.post('/tasks/state', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = createTaskState(identity, {
+      title: String(req.body?.title || ''), intent: req.body?.intent, repo: req.body?.repo, branch: req.body?.branch,
+      conversationId: req.body?.conversationId, pendingSteps: Array.isArray(req.body?.pendingSteps) ? req.body.pendingSteps.map(String) : [],
+      approvalsRequired: Array.isArray(req.body?.approvalsRequired) ? req.body.approvalsRequired.map(String) : [],
+    });
+    if (!out.ok) { res.status(400).json(out); return; }
+    res.status(201).json(out);
+  });
+  r.post('/tasks/state/:tid/tool-result', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = recordToolResult(identity, String(req.params.tid), {
+      tool: String(req.body?.tool || ''), ok: req.body?.ok === true, summary: String(req.body?.summary || ''),
+      commit: req.body?.commit ? String(req.body.commit) : undefined, completesStep: req.body?.completesStep ? String(req.body.completesStep) : undefined,
+    });
+    res.status(out.ok ? 200 : 400).json(out);
+  });
+  r.post('/tasks/state/:tid/progress', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const phase = String(req.body?.phase || '');
+    if (!(PROGRESS_PHASES as readonly string[]).includes(phase)) { res.status(400).json({ ok: false, error: `phase must be one of: ${PROGRESS_PHASES.join(', ')}` }); return; }
+    const changed = recordTaskProgress(String(req.params.tid), phase, String(req.body?.detail || ''));
+    res.json({ ok: true, recorded: changed });
+  });
+  r.post('/tasks/state/:tid/complete', (req, res) => {
+    const identity = id(req); if (denyWrite(identity, res)) return;
+    const out = markTaskCompleted(identity, String(req.params.tid));
+    res.status(out.ok ? 200 : 409).json(out);
+  });
   r.get('/memory/export', (req, res) => {
     const identity = id(req);
-    if (identity.role === 'guest' && authMode() === 'token') { res.status(401).json({ ok: false, error: 'Owner token required for export.' }); return; }
+    if (identity.role !== 'owner') { res.status(403).json({ ok: false, error: 'Owner session required for memory.', code: 'OWNER_ONLY' }); return; }
     // Secrets are refused at write-time, so export never contains credentials by construction.
     res.json({ ok: true, ...exportMemories() });
   });
@@ -575,13 +777,14 @@ export function createBrahmaRouter(): Router {
     if (!ws) { res.status(404).json({ ok: false, error: 'Workspace not found.' }); return; }
     const action = `pull-request:${ws.owner}/${ws.repo}`;
     const token = String(req.body?.capabilityToken || '');
-    const preview = verifyCapabilityToken(token, action);
+    const payload = { workspaceId: ws.id };
+    const preview = verifyCapabilityToken(token, action, { payloadHash: payloadDigest(action, payload) });
     if (!preview.ok) {
-      const approval = createApproval(identity, action, 'approval', `Create GitHub PR from BRAHMA workspace ${ws.id} branch alo/brahma/${ws.id} in ${ws.owner}/${ws.repo}. Merge stays owner-only on GitHub.`, { workspaceId: ws.id });
+      const approval = createApproval(identity, action, 'approval', `Create GitHub PR from BRAHMA workspace ${ws.id} branch alo/brahma/${ws.id} in ${ws.owner}/${ws.repo}. Merge stays owner-only on GitHub.`, payload);
       res.status(403).json({ ok: false, needsApproval: true, approvalId: approval.id, detail: `Owner approval required. ${preview.reason} Approval ${approval.id} created — decide it, then retry with the issued capability token.` });
       return;
     }
-    const out = await createWorkspacePullRequest(ws.id, { title: String(req.body?.title || ''), body: String(req.body?.body || ''), base: String(req.body?.base || '') || undefined }, token, (t, a) => { const v = verifyCapabilityToken(t, a, { consume: true }); return { ok: v.ok, reason: v.reason }; });
+    const out = await createWorkspacePullRequest(ws.id, { title: String(req.body?.title || ''), body: String(req.body?.body || ''), base: String(req.body?.base || '') || undefined }, token, (t, a) => { const v = authorizeApprovedExecution(t, a, payload); return { ok: v.ok, reason: v.reason }; });
     res.status(out.ok ? 201 : 400).json({ ok: out.ok, needsApproval: out.needsApproval, error: out.error, detail: out.detail, pull: out.pull });
   });
   r.get('/coding/:wsid/diff', async (req, res) => res.json({ ok: true, ...((await workspaceDiff(String(req.params.wsid))) as Record<string, unknown>) }));
@@ -591,14 +794,15 @@ export function createBrahmaRouter(): Router {
     if (!ws) { res.status(404).json({ ok: false, error: 'Workspace not found.' }); return; }
     const action = `push:${ws.owner}/${ws.repo}`;
     const token = String(req.body?.capabilityToken || '');
-    const preview = verifyCapabilityToken(token, action);
+    const payload = { workspaceId: ws.id };
+    const preview = verifyCapabilityToken(token, action, { payloadHash: payloadDigest(action, payload) });
     if (!preview.ok) {
-      const approval = createApproval(identity, action, 'approval', `Push BRAHMA workspace ${ws.id} changes to a new alo/brahma/* branch (never protected).`, { workspaceId: ws.id });
+      const approval = createApproval(identity, action, 'approval', `Push BRAHMA workspace ${ws.id} changes to a new alo/brahma/* branch (never protected).`, payload);
       res.status(403).json({ ok: false, needsApproval: true, approvalId: approval.id, detail: `Owner approval required. ${preview.reason} Approval ${approval.id} created — decide it, then retry push with the issued capability token.` });
       return;
     }
     // Execution consumes the token (single-use); the preview above did not.
-    const out = await pushWorkspace(String(req.params.wsid), String(req.body?.message || ''), token, (t, a) => verifyCapabilityToken(t, a, { consume: true }));
+    const out = await pushWorkspace(String(req.params.wsid), String(req.body?.message || ''), token, (t, a) => authorizeApprovedExecution(t, a, payload));
     res.status(out.ok ? 200 : 502).json({ ok: out.ok, error: out.error, detail: out.detail });
   });
 
@@ -683,7 +887,7 @@ export function createBrahmaRouter(): Router {
       const token = String(req.body?.capabilityToken || '');
       if (token) {
         // Single-use: verify + consume before ANY execution.
-        const v = verifyCapabilityToken(token, action, { consume: true });
+        const v = authorizeApprovedExecution(token, action, { data: req.body?.data || {} });
         if (!v.ok) { res.status(403).json({ ok: false, needsApproval: true, detail: `Disruptive domain '${domain}' capability token rejected: ${v.reason}` }); return; }
       } else {
         const approval = createApproval(identity, action, 'approval', `Disruptive smart-home action ${domain}.${service} on ${entityId}.`, { data: req.body?.data || {} });
@@ -830,7 +1034,7 @@ export function createBrahmaRouter(): Router {
   });
   r.post('/privilege/request', (req, res) => {
     const identity = id(req); if (denyWrite(identity, res)) return;
-    const out = requestPrivilege(identity, { action: String(req.body?.action || ''), justification: String(req.body?.justification || ''), ttlSec: req.body?.ttlSec });
+    const out = requestPrivilege(identity, { action: String(req.body?.action || ''), justification: String(req.body?.justification || ''), ttlSec: req.body?.ttlSec, args: req.body?.args && typeof req.body.args === 'object' ? req.body.args : {} });
     res.status(out.ok ? 201 : 400).json({ ok: out.ok, error: out.error, record: out.record, approvalId: out.approvalId, note: out.ok ? 'Pending owner decision. The AI cannot self-grant; approve in Approvals to receive a single-use capability token.' : undefined });
   });
   r.get('/privilege/requests', (req, res) => { const identity = id(req); if (denyGuestInTokenMode(identity, res, 'privilege/requests')) return; res.json({ ok: true, requests: listPrivilegeRequests() }); });
@@ -935,7 +1139,7 @@ export function createBrahmaRouter(): Router {
     res.json({ ok: true, removed });
   });
 
-  r.get('/agent-card', (req, res) => res.json(agentCard(`${req.protocol}://${req.get('host')}`)));
+  r.get('/agent-card', (_req, res) => res.json(agentCard()));
 
   // ===== Restic backup operations (encrypted repo; restore isolated only) =====
   r.post('/backup/restic/init', async (req, res) => {
@@ -1226,5 +1430,7 @@ export function createBrahmaRouter(): Router {
     res.status(out.ok ? 200 : 400).json(out);
   });
 
+  // Terminal JSON error handler for this router: no stack traces or raw error text to clients.
+  r.use(apiErrorHandler);
   return r;
 }

@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { atomicWriteFileSync, ensureDataDir, quarantineCorruptFile, stateFilePath } from './brahma/paths.ts';
 import {
   COMMAND_MATRIX,
   OperatingMode,
@@ -96,9 +97,17 @@ interface BrahmaCoreState {
   customerLogs: CustomerMessage[];
 }
 
-const CORE_STATE_FILE = '/tmp/alo-brahma-core.json';
-const DOCS_DIR = '/tmp/alo-brahma-docs';
-fs.mkdirSync(DOCS_DIR, { recursive: true });
+const CORE_STATE_FILE = stateFilePath('brahma-core.json');
+/** Legacy document output lives in the application data dir (same folder as documents.ts), never /tmp. */
+export const DOCS_DIR = path.join(ensureDataDir(), 'documents');
+fs.mkdirSync(DOCS_DIR, { recursive: true, mode: 0o700 });
+
+/** Preserve an unreadable state file instead of silently overwriting it on the next save. */
+function quarantineCoreState(err: unknown): void {
+  const reason = err instanceof Error ? err.message : String(err);
+  const r = quarantineCorruptFile(CORE_STATE_FILE);
+  console.error(`[BRAHMA core] state unreadable (${reason}); ${r.ok ? `preserved at ${r.quarantinedTo}` : `quarantine failed: ${r.error}`}`);
+}
 
 function defaultCoreState(): BrahmaCoreState {
   const now = new Date().toISOString();
@@ -144,17 +153,17 @@ let coreState: BrahmaCoreState = (() => {
         customerLogs: Array.isArray(parsed.customerLogs) ? parsed.customerLogs : [],
       };
     }
-  } catch {
-    // Ephemeral fallback
+  } catch (err) {
+    quarantineCoreState(err);
   }
   return defaultCoreState();
 })();
 
 function saveCoreState(): void {
   try {
-    fs.writeFileSync(CORE_STATE_FILE, JSON.stringify(coreState, null, 2), 'utf-8');
-  } catch {
-    // Ignore on read-only FS
+    atomicWriteFileSync(CORE_STATE_FILE, JSON.stringify(coreState, null, 2));
+  } catch (err) {
+    console.error(`[BRAHMA core] state not persisted: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
@@ -417,7 +426,7 @@ export function handleCustomerChatMessage(sessionId: string, rawMessage: string)
   if (!scan.safe) {
     const reason = `Blocked by customer isolation firewall (${scan.blockedRules.map((r) => r.id).join(', ')})`;
     coreState.customerLogs = [
-      { ts: new Date().toISOString(), sessionId: cleanSession, role: 'security_block', text: reason },
+      { ts: new Date().toISOString(), sessionId: cleanSession, role: 'security_block' as const, text: reason },
       ...coreState.customerLogs,
     ].slice(0, 40);
     saveCoreState();
@@ -442,7 +451,7 @@ export function handleCustomerChatMessage(sessionId: string, rawMessage: string)
     : `Hello! I am the public assistant for alamin.info (isolated customer sandbox). ${CUSTOMER_PUBLIC_KB[0]}`;
 
   coreState.customerLogs = [
-    { ts: new Date().toISOString(), sessionId: cleanSession, role: 'customer', text: rawMessage.slice(0, 200) },
+    { ts: new Date().toISOString(), sessionId: cleanSession, role: 'customer' as const, text: rawMessage.slice(0, 200) },
     ...coreState.customerLogs,
   ].slice(0, 40);
   saveCoreState();

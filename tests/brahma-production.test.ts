@@ -104,6 +104,20 @@ async function main() {
   const ollamaStub = http.createServer(async (req, res) => {
     if (req.url === '/api/tags') { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ models: [{ name: 'stub:1b', size: 1000, modified_at: '2026-01-01T00:00:00Z' }] })); }
     if (req.url === '/api/embed') { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ embeddings: [[0.1, 0.2, 0.3]] })); }
+    if (req.url === '/api/chat' && req.method === 'POST') {
+      // Conversation turns use the chat endpoint (message history). NDJSON when streamed.
+      const body = await new Promise<string>((resolve) => { let d = ''; req.on('data', (c) => { d += c; }); req.on('end', () => resolve(d)); });
+      const j = JSON.parse(body || '{}') as { stream?: boolean };
+      if (j.stream) {
+        res.setHeader('Content-Type', 'application/x-ndjson');
+        res.write(JSON.stringify({ message: { role: 'assistant', content: 'po' }, done: false }) + '\n');
+        res.write(JSON.stringify({ message: { role: 'assistant', content: 'ng' }, done: false }) + '\n');
+        res.write(JSON.stringify({ message: { role: 'assistant', content: '' }, done: true }) + '\n');
+        return res.end();
+      }
+      res.setHeader('Content-Type', 'application/json');
+      return res.end(JSON.stringify({ message: { role: 'assistant', content: 'pong' }, done: true }));
+    }
     if (req.url === '/api/generate' && req.method === 'POST') {
       const body = await new Promise<string>((resolve) => { let d = ''; req.on('data', (c) => { d += c; }); req.on('end', () => resolve(d)); });
       const j = JSON.parse(body || '{}') as { stream?: boolean };

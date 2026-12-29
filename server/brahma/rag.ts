@@ -26,7 +26,7 @@ import { getStore, touch, newId, sha256, type RagChunk, type IngestionJob } from
 import { extractDocument } from './documents.ts';
 import { ollamaEmbeddings, ollamaListModels, ollamaGenerate, routeTask, egressAllowed, type DataClass } from './providers.ts';
 import { scanPromptInjection, redactSecrets } from './securityGateway.ts';
-import { looksLikeSecret } from './memoryEngine.ts';
+import { looksLikeCredential } from './securityGateway.ts';
 import type { BrahmaIdentity } from './types.ts';
 
 export type RagNamespace = 'owner' | 'customer';
@@ -119,7 +119,7 @@ export async function indexDocument(input: {
 }): Promise<IndexResult> {
   const text = String(input.text || '').trim();
   if (!text) return { ok: false, error: 'text required', chunks: 0, version: 0, embedded: 0 };
-  if (looksLikeSecret(text)) return { ok: false, error: 'Refused: text looks like it contains a secret (never indexed).', chunks: 0, version: 0, embedded: 0 };
+  if (looksLikeCredential(text)) return { ok: false, error: 'Refused: text looks like it contains a secret (never indexed).', chunks: 0, version: 0, embedded: 0 };
   const tenantId = input.tenantId || (input.namespace === 'owner' ? OWNER_TENANT : CUSTOMER_TENANT);
   const pieces = chunkText(text);
   const store = getStore();
@@ -407,7 +407,7 @@ export async function enqueueIngestion(identity: BrahmaIdentity, input: {
     const text = String(input.text || '');
     if (!text.trim()) return { ok: false, error: 'text required' };
     if (text.length > MAX_JOB_PAYLOAD_CHARS) return { ok: false, error: `text too large (max ${MAX_JOB_PAYLOAD_CHARS} chars)` };
-    if (looksLikeSecret(text)) { audit(identity.id, identity.role, 'rag:ingest-enqueue', 'denied', 'Secret-like text refused.'); return { ok: false, error: 'Refused: text looks like it contains a secret.' }; }
+    if (looksLikeCredential(text)) { audit(identity.id, identity.role, 'rag:ingest-enqueue', 'denied', 'Secret-like text refused.'); return { ok: false, error: 'Refused: text looks like it contains a secret.' }; }
   } else {
     const b64 = String(input.base64 || '').replace(/^data:[^;]+;base64,/, '');
     if (!b64) return { ok: false, error: 'base64 document content required' };

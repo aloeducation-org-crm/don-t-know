@@ -1,13 +1,5 @@
 import type { VoiceLang } from './VoiceAgent.ts';
-import { getBrahmaToken } from './BrahmaClient.ts';
-
-function authHeaders(json = true): Record<string, string> {
-  const h: Record<string, string> = {};
-  if (json) h['Content-Type'] = 'application/json';
-  const tok = getBrahmaToken();
-  if (tok) h.Authorization = `Bearer ${tok}`;
-  return h;
-}
+import { ownerHeaders } from './ownerAuth.ts';
 
 export interface GroundedSource {
   title: string;
@@ -72,7 +64,7 @@ export async function checkServerHealth(): Promise<{
   mcpNamespaces: number;
 } | null> {
   try {
-    const res = await fetch('/api/server/health');
+    const res = await fetch('/api/server/health', { headers: ownerHeaders() });
     if (!res.ok) return null;
     return await res.json();
   } catch {
@@ -90,7 +82,7 @@ export async function askLiveAssistant(params: {
   try {
     const res = await fetch('/api/assistant', {
       method: 'POST',
-      headers: authHeaders(true),
+      headers: ownerHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         prompt: params.prompt,
         lang: params.lang,
@@ -162,7 +154,7 @@ export async function recordConversationTurn(params: {
 
 export async function fetchMcpProjects(): Promise<LiveMcpProject[] | null> {
   try {
-    const res = await fetch('/api/mcp/projects', { headers: authHeaders(false) });
+    const res = await fetch('/api/mcp/projects', { headers: ownerHeaders() });
     if (!res.ok) return null;
     const data = (await res.json()) as { projects?: LiveMcpProject[] };
     return Array.isArray(data.projects) ? data.projects : null;
@@ -179,7 +171,7 @@ export async function createMcpProject(payload: {
   try {
     const res = await fetch('/api/mcp/projects', {
       method: 'POST',
-      headers: authHeaders(true),
+      headers: ownerHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload),
     });
     const data = (await res.json()) as { project?: LiveMcpProject; error?: string };
@@ -207,7 +199,7 @@ export async function invokeMcpNamespace(
   try {
     const res = await fetch(`/api/mcp/${encodeURIComponent(projectId)}/invoke`, {
       method: 'POST',
-      headers: authHeaders(true),
+      headers: ownerHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ tool, instruction }),
     });
     const data = await res.json();

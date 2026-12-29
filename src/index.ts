@@ -51,16 +51,14 @@ import {
   saveMemory,
 } from './services/ZaraCapabilitiesClient.ts';
 import {
-  brahmaApprovals,
-  brahmaAudit,
-  brahmaExecute,
-  brahmaHardwareCheck,
-  brahmaHealth,
-  brahmaKillSwitchActivate,
-  brahmaRunIndependentVerify,
-  brahmaSetMode,
   brahmaStatus as brahmaStatusForVoice,
-  brahmaTelemetry,
+  evaluateSecurityPolicy,
+  fetchSecurityOverview,
+  fetchServerInventory,
+  fetchSystemMode,
+  updateSystemMode,
+  validateHardwareSafety,
+  verifyAuditIntegrity,
 } from './services/BrahmaClient.ts';
 import { TelemetryService } from './services/TelemetryService.ts';
 import { VoiceAgent, isBanglaText } from './services/VoiceAgent.ts';

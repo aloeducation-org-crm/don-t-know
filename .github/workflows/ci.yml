@@ -1,0 +1,67 @@
+# PR gate: lockfile install, frontend + server typecheck, lint, full test suite,
+# production build. Read-only token; no deployment, no secrets required.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+    inputs:
+      frozen_lockfile:
+        description: "Require an unchanged bun.lock (default). Set false only for a diagnostic run."
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # The committed bun.lock is the lockfile of record. --frozen-lockfile fails
+      # if package.json and bun.lock disagree (no silent re-resolution in CI).
+      - name: Install (lockfile)
+        env:
+          FROZEN_INPUT: ${{ inputs.frozen_lockfile }}
+        run: |
+          # Frozen by default (push, PR, and dispatch without input). Only an explicit
+          # `false` on workflow_dispatch disables it.
+          if [ "$FROZEN_INPUT" = "false" ]; then
+            bun install --ignore-scripts
+          else
+            bun install --frozen-lockfile --ignore-scripts
+          fi
+
+      - name: Typecheck (frontend src/** + server, tests)
+        run: bun run typecheck
+
+      - name: Lint (covers server files; no lint rule is skipped)
+        run: bun run lint
+
+      - name: Provision OCR data (read-only models used by the OCR tests)
+        run: bash ubuntu/install-ocr-data.sh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Test (unified suite)
+        run: bun run test
+
+      - name: Production build
+        run: bun run build

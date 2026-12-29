@@ -76,18 +76,18 @@ async function main(): Promise<void> {
 
   // ---------- Broker → executor dispatch ----------
   {
-    const req = evo.requestPrivilege(agent, { action: 'restart service brahma-testsvc', justification: 'master suite executor dispatch' });
+    const req = evo.requestPrivilege(agent, { action: 'restart service brahma-testsvc', justification: 'master suite executor dispatch', args: { service: 'brahma-testsvc' } });
     check('broker: restart request pending (policy level)', req.ok === true && Boolean(req.approvalId), JSON.stringify(req.error));
     const dec = decideApproval(req.approvalId!, owner, true, 'suite');
-    const tok = issueCapabilityToken('restart service brahma-testsvc', dec.request!.id);
+    const tok = dec.capabilityToken!;
     const dispatched = await evo.executePrivileged(owner, { action: 'restart service brahma-testsvc', capabilityToken: tok, args: { service: 'brahma-testsvc' } });
     const inner = dispatched.result as { ok?: boolean; detail?: string } | undefined;
     check('broker→executor: dispatched to host:service.restart, honest inner outcome', dispatched.ok === true && dispatched.handler === 'host:service.restart' && inner?.ok === false, JSON.stringify(inner || dispatched).slice(0, 200));
     const replay = await evo.executePrivileged(owner, { action: 'restart service brahma-testsvc', capabilityToken: tok, args: { service: 'brahma-testsvc' } });
     check('broker→executor: token replay refused', replay.ok === false);
-    const req2 = evo.requestPrivilege(agent, { action: 'restart service whatever', justification: 'master suite invalid args' });
+    const req2 = evo.requestPrivilege(agent, { action: 'restart service whatever', justification: 'master suite invalid args', args: { service: 'x; rm -rf /' } });
     const dec2 = decideApproval(req2.approvalId!, owner, true, 'suite');
-    const tok2 = issueCapabilityToken('restart service whatever', dec2.request!.id);
+    const tok2 = dec2.capabilityToken!;
     const badArgs = await evo.executePrivileged(owner, { action: 'restart service whatever', capabilityToken: tok2, args: { service: 'x; rm -rf /' } });
     const inner2 = badArgs.result as { refused?: boolean } | undefined;
     check('broker→executor: shell-metachar args refused by executor validation', badArgs.ok === true && inner2?.refused === true, JSON.stringify(inner2 || badArgs).slice(0, 200));
@@ -322,8 +322,9 @@ async function main(): Promise<void> {
     check('http: guest knowledge list 401 in token mode (owner-private)', res.guestKb === 401, JSON.stringify(res));
     check('http: owner knowledge list/search 200', res.ownKb === 200 && res.ownSearch === 200);
     check('http: guest knowledge ingest 401', res.guestIngest === 401);
-    check('http: host executor ops catalog 200 with allowlisted ops', res.ops === 200 && Number(res.opsCount) >= 7);
-    check('http: evolution metrics 200 with real runs total', res.metrics === 200 && Number(res.metricsTotal) >= 0);
+    // Owner-only since the remediation pass: anonymous callers must be refused (fail-closed).
+    check('http: anonymous host executor ops refused 401', res.ops === 401, String(res.ops));
+    check('http: anonymous evolution metrics refused 401', res.metrics === 401, String(res.metrics));
   }
 
   console.log(`\nBRAHMA master checks: ${pass} passed, ${fail} failed`);

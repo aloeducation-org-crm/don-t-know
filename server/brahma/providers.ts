@@ -63,6 +63,22 @@ export async function ollamaGenerate(model: string, prompt: string, system?: str
   catch { return { ok: false, error: 'Ollama returned invalid JSON.', ms: r.ms }; }
 }
 
+export interface ChatTurnMessage { role: 'system' | 'user' | 'assistant'; content: string }
+
+/** Multi-turn generation via Ollama /api/chat (non-streaming). Used for conversation history. */
+export async function ollamaChat(model: string, messages: ChatTurnMessage[]): Promise<{ ok: boolean; text?: string; error?: string; ms: number }> {
+  const r = await timedFetch(`${ollamaUrl()}/api/chat`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, messages, stream: false }),
+  });
+  if (!r.ok) { logUsage('ollama', model, false, r.ms, r.body.slice(0, 120)); return { ok: false, error: `Ollama chat failed (${r.status}): ${r.body.slice(0, 200)}`, ms: r.ms }; }
+  try {
+    const j = JSON.parse(r.body);
+    logUsage('ollama', model, true, r.ms);
+    return { ok: true, text: String(j.message?.content ?? ''), ms: r.ms };
+  } catch { return { ok: false, error: 'Ollama returned invalid JSON.', ms: r.ms }; }
+}
+
 export async function ollamaEmbeddings(model: string, input: string): Promise<{ ok: boolean; embedding?: number[]; error?: string }> {
   const r = await timedFetch(`${ollamaUrl()}/api/embed`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
