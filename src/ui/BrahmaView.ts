@@ -15,6 +15,7 @@ import {
   getBrahmaToken, setBrahmaToken,
   type BrahmaExecution,
 } from '../services/BrahmaClient.ts';
+import { renderEcosystemView } from './EcosystemView.ts';
 
 export interface BrahmaViewCallbacks { onToast: (msg: string) => void; onSpeakReply: (summary: string, detail: string) => void }
 
@@ -612,4 +613,10 @@ export function renderBrahmaView(container: HTMLElement, cb: BrahmaViewCallbacks
     void brahmaCatalog().then((d) => { o.textContent = `MODULES\n${d.modules.map((m: { n: number; name: string; phase: number; status: string }) => `${m.n}. ${m.name} [P${m.phase} · ${m.status}]`).join('\n')}\n\nAGENTS\n${d.agents.map((a) => `${a.name}: ${a.role}`).join('\n')}\n\nROADMAP\n${d.roadmap.map((r) => `P${r.phase} ${r.name}`).join(' → ')}`; }).catch((e) => { o.textContent = err(e); });
     c.appendChild(o);
   }
+
+  // 19 Autonomous Resource & Intelligence Ecosystem (Sections A–U)
+  const ecoSection = document.createElement('div');
+  ecoSection.style.marginTop = '14px';
+  container.appendChild(ecoSection);
+  renderEcosystemView(ecoSection, { onToast: cb.onToast });
 }

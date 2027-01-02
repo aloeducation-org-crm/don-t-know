@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import { createZaraCapabilitiesRouter, getMemoryContextSummary } from './server/zaraCapabilities.ts';
 import { createBrahmaRouter } from './server/brahma/router.ts';
+import { createV1GatewayRouter } from './server/ecosystem/v1Gateway.ts';
+import { createEcosystemAdminRouter } from './server/ecosystem/adminRouter.ts';
 import { apiErrorHandler } from './server/apiError.ts';
 import { authMode, isKillSwitchActive, productionAuthGuard, redactSecrets, resolveIdentity, scanPromptInjection, tokenSecretStatus } from './server/brahma/securityGateway.ts';
 import { audit } from './server/brahma/audit.ts';
@@ -954,6 +956,8 @@ app.use(
 // ALO BRAHMA Phase 1 Foundation — Security Gateway, Audit, Orchestrator,
 // Approvals, Memory Engine, Skill Crucible registry, Hardware core.
 app.use('/api/brahma', createBrahmaRouter());
+app.use('/v1', createV1GatewayRouter());
+app.use('/api/ecosystem', createEcosystemAdminRouter());
 app.get('/.well-known/agent.json', (_req, res) => res.json(agentCard()));
 
 // ---------- Boot Vite Middleware (Dev) or Static dist/ (Prod) ----------
